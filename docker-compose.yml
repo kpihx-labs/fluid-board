@@ -8,8 +8,8 @@ services:
       dockerfile: Dockerfile
     container_name: fluid-board
     restart: unless-stopped
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${FLUID_RUN_DIR:-${HOME}/.local/share/fluid/run}:/run/fluid
     networks:
       - proxy
     labels:
