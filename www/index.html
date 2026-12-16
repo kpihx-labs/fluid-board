@@ -2,16 +2,266 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Fluid</title>
+  <title>Fluid Board</title>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>
-    body { font-family: ui-sans-serif, system-ui, sans-serif; margin: 2rem; max-width: 40rem; }
-    code { background: #f2f2f2; padding: 0.1rem 0.3rem; }
+    :root {
+      --bg: #0b0f17;
+      --panel: #121826;
+      --border: #1f2937;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 1.5rem;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1100px; margin: 0 auto; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 1.5rem;
+    }
+    h1 { margin: 0; font-size: 1.4rem; letter-spacing: -0.01em; }
+    h2 { margin: 0 0 0.75rem; font-size: 1rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+    .meta { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; font-size: 0.85rem; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      font-size: 0.8rem;
+    }
+    .pill.ok { border-color: rgba(34, 197, 94, 0.4); color: var(--ok); }
+    .pill.warn { border-color: rgba(245, 158, 11, 0.4); color: var(--warn); }
+    .pill.err { border-color: rgba(239, 68, 68, 0.4); color: var(--err); }
+    .pill.accent { border-color: rgba(56, 189, 248, 0.4); color: var(--accent); }
+    button {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 0.4rem;
+      padding: 0.35rem 0.75rem;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    button:hover { border-color: var(--accent); color: var(--accent); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 0.9rem;
+      margin-bottom: 1.5rem;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 0.6rem;
+      padding: 1rem;
+    }
+    .card-title { font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82rem; color: var(--muted); word-break: break-all; }
+    section { margin-bottom: 1.75rem; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 0.6rem;
+      overflow: hidden;
+      font-size: 0.9rem;
+    }
+    th, td { text-align: left; padding: 0.65rem 0.9rem; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    tr:last-child td { border-bottom: none; }
+    .err-box {
+      display: none;
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+      padding: 0.75rem 1rem;
+      border-radius: 0.5rem;
+      margin-bottom: 1rem;
+      font-size: 0.9rem;
+    }
+    footer { color: var(--muted); font-size: 0.8rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; }
   </style>
 </head>
 <body>
-  <h1>Fluid</h1>
-  <p>Optional human UI (Compose profile <code>ui</code>). Control plane is the peer API on port <code>7676</code> over Tailscale — not this page.</p>
-  <p>Peers: <code>GET /peers</code> · Status: <code>GET /status/&lt;service&gt;</code> · Health: <code>GET /health</code></p>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Fluid Board</h1>
+        <div class="mono" id="node-subtitle">Connecting to peer API...</div>
+      </div>
+      <div class="meta">
+        <span class="pill" id="health-pill">...</span>
+        <span class="pill" id="auto-pill">auto: ...</span>
+        <span class="pill" id="gen-pill">gen: ...</span>
+        <button id="refresh-btn" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <div class="err-box" id="err-box"></div>
+
+    <section>
+      <h2>Peers</h2>
+      <div class="grid" id="peers-grid"></div>
+    </section>
+
+    <section>
+      <h2>Active Leases</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Stack</th>
+            <th>Holder</th>
+            <th>Status</th>
+            <th>Epoch</th>
+            <th>Last Heartbeat</th>
+          </tr>
+        </thead>
+        <tbody id="leases-body">
+          <tr><td colspan="5" class="mono">Loading...</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>Continuous Sync</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Stack</th>
+            <th>Folder ID</th>
+            <th>Holder</th>
+            <th>Successors</th>
+            <th>State</th>
+          </tr>
+        </thead>
+        <tbody id="sync-body">
+          <tr><td colspan="5" class="mono">Loading...</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <footer>
+      <span id="last-updated">Last updated: —</span>
+      <span>Read-only view · auto-refresh 10s</span>
+    </footer>
+  </div>
+
+  <script>
+    async function fetchJson(path) {
+      const res = await fetch(path, { cache: "no-store" });
+      if (!res.ok) throw new Error(`${path} -> HTTP ${res.status}`);
+      return res.json();
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    function relTime(iso) {
+      if (!iso) return "—";
+      const diff = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+      if (diff < 60) return `${diff}s ago`;
+      if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+      return `${Math.floor(diff / 3600)}h ago`;
+    }
+
+    async function refresh() {
+      const errBox = document.getElementById("err-box");
+      try {
+        const [health, peers, leases, cont] = await Promise.all([
+          fetchJson("/api/health"),
+          fetchJson("/api/peers"),
+          fetchJson("/api/leases"),
+          fetchJson("/api/continuous"),
+        ]);
+        errBox.style.display = "none";
+
+        document.getElementById("node-subtitle").textContent =
+          `Node: ${health.identity} · heartbeat ${health.heartbeat_sec}s · TTL ${health.ttl_sec}s`;
+
+        const hp = document.getElementById("health-pill");
+        hp.textContent = health.ok ? "healthy" : "degraded";
+        hp.className = `pill ${health.ok ? "ok" : "err"}`;
+
+        const ap = document.getElementById("auto-pill");
+        ap.textContent = `auto: ${health.auto_enabled ? "on" : "off"}`;
+        ap.className = `pill ${health.auto_enabled ? "ok" : "warn"}`;
+
+        document.getElementById("gen-pill").textContent = `gen: ${health.reload_generation}`;
+
+        const peersGrid = document.getElementById("peers-grid");
+        peersGrid.innerHTML = (peers.peers || []).map(p => `
+          <div class="card">
+            <div class="card-title">
+              <span>${esc(p.name)}</span>
+              ${p.self ? '<span class="pill accent">self</span>' : '<span class="pill">peer</span>'}
+            </div>
+            <div class="mono" style="margin-top:0.4rem">${esc(p.magicdns)}</div>
+            <div class="mono">${esc((p.tailscale_ips || []).join(", "))}</div>
+          </div>
+        `).join("") || '<div class="mono">No peers reported.</div>';
+
+        const held = Object.values(leases.held || {}).sort((a, b) => a.service.localeCompare(b.service));
+        const leasesBody = document.getElementById("leases-body");
+        leasesBody.innerHTML = held.map(l => `
+          <tr>
+            <td><strong>${esc(l.service)}</strong></td>
+            <td class="mono">${esc(l.holder)}</td>
+            <td><span class="pill ${l.status === "running" ? "ok" : "warn"}">${esc(l.status)}</span></td>
+            <td class="mono">${esc(l.epoch)}</td>
+            <td class="mono" title="${esc(l.timestamp)}">${esc(relTime(l.timestamp))}</td>
+          </tr>
+        `).join("") || '<tr><td colspan="5" class="mono">No active leases.</td></tr>';
+
+        const syncStacks = cont.stacks || [];
+        const syncBody = document.getElementById("sync-body");
+        syncBody.innerHTML = syncStacks.map(s => `
+          <tr>
+            <td><strong>${esc(s.stack)}</strong></td>
+            <td class="mono">${esc(s.folder_id)}</td>
+            <td class="mono">${esc(s.holder)}</td>
+            <td class="mono">${esc((s.successors || []).join(", ") || "—")}</td>
+            <td><span class="pill ${s.ok ? "ok" : "warn"}">${s.ok ? "synced" : "pending"}</span></td>
+          </tr>
+        `).join("") || '<tr><td colspan="5" class="mono">No continuous sync stacks.</td></tr>';
+
+        document.getElementById("last-updated").textContent =
+          `Last updated: ${new Date().toLocaleTimeString()}`;
+      } catch (err) {
+        errBox.textContent = `API error: ${err.message}`;
+        errBox.style.display = "block";
+        const hp = document.getElementById("health-pill");
+        hp.textContent = "unreachable";
+        hp.className = "pill err";
+      }
+    }
+
+    document.getElementById("refresh-btn").addEventListener("click", refresh);
+    refresh();
+    setInterval(refresh, 10000);
+  </script>
 </body>
 </html>

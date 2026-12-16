@@ -8,6 +8,8 @@ services:
       dockerfile: Dockerfile
     container_name: fluid-board
     restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - proxy
     labels:
@@ -17,6 +19,7 @@ services:
       - "traefik.http.routers.fluid-board.entrypoints=websecure"
       - "traefik.http.routers.fluid-board.tls=true"
       - "traefik.http.routers.fluid-board.tls.certresolver=myresolver"
+      - "traefik.http.routers.fluid-board.middlewares=auth@docker"
       - "traefik.http.services.fluid-board.loadbalancer.server.port=80"
 
 networks:
