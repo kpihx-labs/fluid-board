@@ -1,0 +1,12 @@
+include:
+  - project: 'kpihx-labs/fluid'
+    file: '/assets/ci-templates/docker-compose.yml'
+
+variables:
+  FLUID_CARRIERS: "kpihx-pve-debian,kpihx-ubuntu"
+  FLUID_STACK: "fluid-board"
+  FLUID_PLACEMENT: "replicated"
+  FLUID_HEALTH_CONTAINER: "fluid-board"
+  FLUID_DESCRIPTION: "Fluid P2P Board UI (fluid.kpihx-labs.com)"
+  COMPOSE_PROJECT: "fluid-board"
+  COMPOSE_FILE: "docker-compose.yml"
