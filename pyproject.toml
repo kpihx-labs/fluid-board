@@ -1,0 +1,14 @@
+[build-system]
+requires = ["uv_build>=0.6,<1"]
+build-backend = "uv_build"
+
+[project]
+name = "fluid-board"
+version = "1.0.0"
+description = "Control plane web UI and authenticated BFF for Fluid P2P placement"
+readme = "README.md"
+requires-python = ">=3.12"
+authors = [{ name = "KpihX", email = "kapoivha@gmail.com" }]
+
+[project.scripts]
+fluid-board = "fluid_board.server:main"

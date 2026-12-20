@@ -1,344 +1,1293 @@
-const HISTORY_LIMIT = 30;
-const historyByNode = new Map();
-let latestCluster = null;
-let refreshTimer = null;
+/* Fluid Control Plane UI — Zero-dependency ES Module SPA
+ * Full CLI parity via /api/v1/ops + Sentinel multi-infra telemetry + Live SSE Jobs + Audit + Settings.
+ */
+
+const state = {
+  auth: null, // { authenticated, user, role, csrf, mock }
+  settings: { theme: "system", density: "compact", refresh_sec: 5, notifications_enabled: true },
+  view: "overview",
+  targetInfra: "", // "" = local daemon
+  infras: [],
+  identity: "",
+  stacks: [],
+  leases: { held: {}, signals: {}, auto_enabled: true },
+  containers: [],
+  ops: [],
+  jobs: [],
+  activeJobId: null,
+  activeJobLogs: [],
+  activeSSE: null,
+  replication: { continuous: [], snapshot_cfg: {} },
+  backups: { files: [] },
+  ciContracts: [],
+  configFile: "fluid.jsonc",
+  configContent: "",
+  notifyStatus: { configured: false },
+  audit: [],
+  lastRefresh: null,
+  refreshTimer: null,
+  error: "",
+};
+
+const $app = () => document.getElementById("app");
+const $modal = () => document.getElementById("modal-root");
+const $toast = () => document.getElementById("toast-root");
 
 function esc(s) {
-  return String(s ?? "").replace(/[&<>"']/g, c => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
-  }[c]));
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
-async function fetchJson(path) {
-  const res = await fetch(path, { cache: "no-store" });
-  if (!res.ok) throw new Error(`${path} -> HTTP ${res.status}`);
-  return res.json();
+function fmtBytes(b) {
+  if (!b || b < 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let v = Number(b), i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function fmtGiB(mb) {
+  return `${(Number(mb || 0) / 1024).toFixed(1)} GiB`;
 }
 
 function fmtUptime(sec) {
-  if (!sec || sec < 0) return "—";
-  const d = Math.floor(sec / 86400);
-  const h = Math.floor((sec % 86400) / 3600);
-  const m = Math.floor((sec % 3600) / 60);
+  const s = Number(sec || 0);
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
   if (d > 0) return `${d}d ${h}h`;
   if (h > 0) return `${h}h ${m}m`;
   return `${m}m`;
 }
 
-function fmtBytes(bytes) {
-  if (!bytes || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  let v = bytes;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return `${v.toFixed(1)} ${units[i]}`;
+function toast(msg, kind = "info") {
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  $toast().appendChild(el);
+  setTimeout(() => el.remove(), 4200);
 }
 
-function relTime(iso) {
-  if (!iso) return "—";
-  const diff = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
-  if (diff < 60) return `${diff}s ago`;
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  return `${Math.floor(diff / 3600)}h ago`;
+function resolveTheme(mode) {
+  if (mode === "light" || mode === "dark") return mode;
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-function levelClass(pct, warnAt = 80, critAt = 92) {
-  if (pct >= critAt) return "crit";
-  if (pct >= warnAt) return "warn";
-  return "ok";
+function applyAppearance() {
+  const theme = resolveTheme(state.settings.theme);
+  document.documentElement.setAttribute("data-theme", theme);
+  document.body.classList.toggle("density-normal", state.settings.density === "normal");
 }
 
-function sparklineSvg(values, color) {
-  if (!values || values.length < 2) {
-    return `<svg class="spark-svg" viewBox="0 0 100 28"><line x1="0" y1="24" x2="100" y2="24" stroke="#1e2a40" stroke-width="1"/></svg>`;
+function infraQuery() {
+  return state.targetInfra ? `?infra=${encodeURIComponent(state.targetInfra)}` : "";
+}
+
+async function apiFetch(path, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  if (opts.body !== undefined) {
+    headers["Content-Type"] = "application/json";
   }
-  const pts = values.map((v, idx) => {
-    const x = (idx / (values.length - 1)) * 100;
-    const y = 26 - (Math.max(0, Math.min(100, v)) / 100) * 24;
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(" ");
-  return `<svg class="spark-svg" viewBox="0 0 100 28" preserveAspectRatio="none">
-    <polyline fill="none" stroke="${color}" stroke-width="1.8" points="${pts}" />
-  </svg>`;
-}
-
-function recordHistory(nodeName, cpuPct, memPct) {
-  if (!historyByNode.has(nodeName)) {
-    historyByNode.set(nodeName, { cpu: [], mem: [] });
+  if (opts.method && opts.method !== "GET" && state.auth?.csrf) {
+    headers["X-CSRF-Token"] = state.auth.csrf;
   }
-  const h = historyByNode.get(nodeName);
-  h.cpu.push(cpuPct);
-  h.mem.push(memPct);
-  if (h.cpu.length > HISTORY_LIMIT) h.cpu.shift();
-  if (h.mem.length > HISTORY_LIMIT) h.mem.shift();
-  return h;
+  const resp = await fetch(path, {
+    ...opts,
+    headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    credentials: "same-origin",
+  });
+  let data = {};
+  try {
+    data = await resp.json();
+  } catch (_) {}
+  if (resp.status === 401 && !path.startsWith("/api/auth/")) {
+    state.auth = null;
+    stopRefresh();
+    render();
+    throw new Error("Session expired");
+  }
+  return { ok: resp.ok, status: resp.status, data };
 }
 
-function renderGauge(label, pct, detail, warnAt = 80, critAt = 92) {
-  const cls = levelClass(pct, warnAt, critAt);
+function isAdmin() {
+  return state.auth?.role === "admin";
+}
+
+async function runOp(name, params = {}, { infra = state.targetInfra, openJob = true } = {}) {
+  if (!isAdmin()) {
+    toast("Admin role required for mutating operations", "warn");
+    return null;
+  }
+  const q = infra ? `?infra=${encodeURIComponent(infra)}` : "";
+  const res = await apiFetch(`/api/v1/ops/${encodeURIComponent(name)}${q}`, {
+    method: "POST",
+    body: { params },
+  });
+  if (!res.ok) {
+    toast(`${name} failed: ${res.data.error || res.status}`, "err");
+    return res;
+  }
+  if (res.status === 202 && res.data.job) {
+    toast(`Job ${res.data.job.id} queued (${name})`);
+    await refreshData();
+    if (openJob) {
+      state.view = "jobs";
+      selectJob(res.data.job.id);
+    }
+  } else {
+    toast(`${name} OK`);
+    await refreshData();
+  }
+  return res;
+}
+
+async function containerAction(name, action) {
+  if (!isAdmin()) return toast("Admin role required", "warn");
+  const res = await apiFetch(`/api/v1/containers/${encodeURIComponent(name)}/${action}${infraQuery()}`, {
+    method: "POST",
+    body: {},
+  });
+  if (res.ok) {
+    toast(`container ${name}: ${action} OK`);
+    await refreshData();
+  } else {
+    toast(`container ${name}: ${res.data.error || res.data.detail || res.status}`, "err");
+  }
+}
+
+async function showContainerLogs(name) {
+  const res = await apiFetch(`/api/v1/containers/${encodeURIComponent(name)}/logs${infraQuery() ? infraQuery() + "&tail=250" : "?tail=250"}`);
+  const text = res.ok ? (res.data.logs || "(empty)") : `Error: ${res.data.error || res.status}`;
+  openModal({
+    title: `Container Logs · ${name}`,
+    wide: true,
+    bodyHtml: `<pre class="term">${esc(text)}</pre>`,
+    actions: [{ label: "Close", cls: "btn", onClick: closeModal }],
+  });
+}
+
+function selectJob(jobId) {
+  if (state.activeSSE) {
+    state.activeSSE.close();
+    state.activeSSE = null;
+  }
+  state.activeJobId = jobId;
+  state.activeJobLogs = [];
+  render();
+
+  const es = new EventSource(`/api/v1/jobs/${encodeURIComponent(jobId)}/stream${infraQuery()}`);
+  state.activeSSE = es;
+  es.addEventListener("log", (ev) => {
+    try {
+      const entry = JSON.parse(ev.data);
+      state.activeJobLogs.push(entry);
+      const term = document.getElementById("job-sse-term");
+      if (term) {
+        const line = document.createElement("div");
+        if (entry.stream === "stderr") line.className = "term-line-err";
+        if (entry.stream === "meta") line.className = "term-line-meta";
+        line.textContent = `[${entry.ts}] ${entry.line}`;
+        term.appendChild(line);
+        term.scrollTop = term.scrollHeight;
+      }
+    } catch (_) {}
+  });
+  es.addEventListener("state", (ev) => {
+    try {
+      const job = JSON.parse(ev.data);
+      const idx = state.jobs.findIndex((j) => j.id === job.id);
+      if (idx >= 0) state.jobs[idx] = job;
+      else state.jobs.unshift(job);
+      if (["succeeded", "failed", "cancelled"].includes(job.status)) {
+        es.close();
+        state.activeSSE = null;
+      }
+      render();
+    } catch (_) {}
+  });
+  es.onerror = () => {
+    es.close();
+    state.activeSSE = null;
+  };
+}
+
+function openModal({ title, bodyHtml, actions = [], wide = false }) {
+  const root = $modal();
+  root.innerHTML = `
+    <div class="modal-backdrop" id="modal-bg">
+      <div class="modal ${wide ? "modal-wide" : ""}">
+        <div class="modal-head">
+          <span class="panel-title">${esc(title)}</span>
+          <button class="btn btn-xs" id="modal-x">✕</button>
+        </div>
+        <div class="modal-body">${bodyHtml}</div>
+        <div class="modal-foot" id="modal-foot"></div>
+      </div>
+    </div>
+  `;
+  document.getElementById("modal-x").onclick = closeModal;
+  document.getElementById("modal-bg").onclick = (e) => {
+    if (e.target.id === "modal-bg") closeModal();
+  };
+  const foot = document.getElementById("modal-foot");
+  actions.forEach((a) => {
+    const b = document.createElement("button");
+    b.className = a.cls || "btn";
+    b.textContent = a.label;
+    if (a.id) b.id = a.id;
+    b.onclick = a.onClick;
+    foot.appendChild(b);
+  });
+}
+
+function closeModal() {
+  $modal().innerHTML = "";
+}
+
+function openMoveWizard(stack) {
+  const carriers = stack.carriers || [];
+  const options = carriers
+    .map((c) => `<option value="${esc(c)}" ${c !== stack.holder ? "selected" : ""}>${esc(c)}${c === stack.holder ? " (current holder)" : ""}</option>`)
+    .join("");
+  openModal({
+    title: `Move Stack · ${stack.name}`,
+    bodyHtml: `
+      <div class="alert alert-warn">
+        Destructive placement transfer: stops <b>${esc(stack.name)}</b> on <code>${esc(stack.holder || "current")}</code> and starts it on target infra with epoch++.
+      </div>
+      <div class="field">
+        <label>Target Infra</label>
+        <select id="mv-target">${options}</select>
+      </div>
+      <div class="field">
+        <label>Type stack name to confirm: <code>${esc(stack.name)}</code></label>
+        <input type="text" id="mv-confirm" placeholder="${esc(stack.name)}" autocomplete="off" />
+      </div>
+      <pre class="term" id="mv-plan">Click "Dry-Run Plan" to preview steps before executing.</pre>
+    `,
+    actions: [
+      { label: "Cancel", cls: "btn", onClick: closeModal },
+      {
+        label: "Dry-Run Plan",
+        cls: "btn",
+        onClick: async () => {
+          const target = document.getElementById("mv-target").value;
+          const res = await apiFetch(`/api/v1/ops/move?infra=${encodeURIComponent(target)}`, {
+            method: "POST",
+            body: { sync: true, params: { stack: stack.name, from_peer: stack.holder || "", dry_run: true } },
+          });
+          const pre = document.getElementById("mv-plan");
+          if (res.ok && res.data.plan) {
+            pre.textContent = res.data.plan.join("\n");
+          } else {
+            pre.textContent = `Dry-run error: ${res.data.error || res.status}`;
+          }
+        },
+      },
+      {
+        label: "Execute Move →",
+        cls: "btn btn-danger",
+        onClick: async () => {
+          const typed = (document.getElementById("mv-confirm").value || "").trim();
+          if (typed !== stack.name) {
+            toast(`Type "${stack.name}" exactly to confirm`, "warn");
+            return;
+          }
+          const target = document.getElementById("mv-target").value;
+          closeModal();
+          await runOp("move", { stack: stack.name, from_peer: stack.holder || "", force: true }, { infra: target });
+        },
+      },
+    ],
+  });
+}
+
+function confirmAction(title, msg, dangerWord, onConfirm) {
+  openModal({
+    title,
+    bodyHtml: `
+      <div class="alert alert-warn">${esc(msg)}</div>
+      ${dangerWord ? `
+        <div class="field">
+          <label>Type <code>${esc(dangerWord)}</code> to confirm</label>
+          <input type="text" id="cf-input" placeholder="${esc(dangerWord)}" autocomplete="off" />
+        </div>
+      ` : ""}
+    `,
+    actions: [
+      { label: "Cancel", cls: "btn", onClick: closeModal },
+      {
+        label: "Confirm",
+        cls: "btn btn-danger",
+        onClick: async () => {
+          if (dangerWord) {
+            const val = (document.getElementById("cf-input").value || "").trim();
+            if (val !== dangerWord) {
+              toast(`Type "${dangerWord}" to confirm`, "warn");
+              return;
+            }
+          }
+          closeModal();
+          await onConfirm();
+        },
+      },
+    ],
+  });
+}
+
+async function refreshData() {
+  if (!state.auth?.authenticated) return;
+  const q = infraQuery();
+  try {
+    const [infrasR, stacksR, leasesR, jobsR, containersR] = await Promise.all([
+      apiFetch("/api/v1/infras"),
+      apiFetch(`/api/v1/stacks${q}`),
+      apiFetch(`/api/v1/leases${q}`),
+      apiFetch(`/api/v1/jobs${q}`),
+      apiFetch(`/api/v1/containers${q}`),
+    ]);
+    if (infrasR.ok) {
+      state.infras = infrasR.data.infras || [];
+      state.identity = infrasR.data.identity || "";
+    }
+    if (stacksR.ok) state.stacks = stacksR.data.stacks || [];
+    if (leasesR.ok) state.leases = leasesR.data || state.leases;
+    if (jobsR.ok) state.jobs = jobsR.data.jobs || [];
+    if (containersR.ok) state.containers = containersR.data.containers || [];
+
+    // View-specific data
+    if (state.view === "ops" && state.ops.length === 0) {
+      const r = await apiFetch("/api/v1/ops");
+      if (r.ok) state.ops = r.data.ops || [];
+    } else if (state.view === "replication") {
+      const [repR, bakR] = await Promise.all([
+        apiFetch(`/api/v1/replication${q}`),
+        apiFetch(`/api/v1/backups${q}`),
+      ]);
+      if (repR.ok) state.replication = repR.data;
+      if (bakR.ok) state.backups = bakR.data;
+    } else if (state.view === "ci") {
+      const r = await apiFetch(`/api/v1/ci/contracts${q}`);
+      if (r.ok) state.ciContracts = r.data.contracts || [];
+    } else if (state.view === "config") {
+      const r = await apiFetch(`/api/v1/config/${encodeURIComponent(state.configFile)}${q}`);
+      state.configContent = r.ok ? (r.data.content || "") : `Error: ${r.data.error || r.status}`;
+    } else if (state.view === "settings") {
+      const r = await apiFetch("/api/v1/notify/status");
+      if (r.ok) state.notifyStatus = r.data;
+    } else if (state.view === "audit") {
+      const r = await apiFetch("/api/audit?limit=200");
+      if (r.ok) state.audit = r.data.entries || [];
+    }
+    state.lastRefresh = new Date().toLocaleTimeString();
+    state.error = "";
+  } catch (err) {
+    state.error = String(err.message || err);
+  }
+  render();
+}
+
+function startRefresh() {
+  stopRefresh();
+  const sec = Math.max(2, Number(state.settings.refresh_sec || 5));
+  state.refreshTimer = setInterval(refreshData, sec * 1000);
+}
+
+function stopRefresh() {
+  if (state.refreshTimer) {
+    clearInterval(state.refreshTimer);
+    state.refreshTimer = null;
+  }
+}
+
+/* ---------- Views ---------- */
+
+function renderLogin() {
+  $app().innerHTML = `
+    <div class="login-wrap">
+      <form class="login-panel" id="login-form">
+        <div class="login-head">
+          <img src="/fluid_logo.png" alt="Fluid" />
+          <div>
+            <div class="login-title">Fluid Control Plane</div>
+            <div class="login-sub">P2P meta-placement · authenticated session</div>
+          </div>
+        </div>
+        <div id="login-err"></div>
+        <div class="field">
+          <label for="l-user">Username</label>
+          <input type="text" id="l-user" value="admin" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label for="l-pass">Password</label>
+          <input type="password" id="l-pass" autocomplete="current-password" required autofocus />
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;padding:8px;">
+          Sign in →
+        </button>
+        <div class="login-foot">
+          <span>π · sovereign mesh</span>
+          <button type="button" class="btn btn-xs" id="login-theme">Theme: ${esc(state.settings.theme)}</button>
+        </div>
+      </form>
+    </div>
+  `;
+  document.getElementById("login-theme").onclick = () => {
+    const order = ["light", "dark", "system"];
+    state.settings.theme = order[(order.indexOf(state.settings.theme) + 1) % order.length];
+    applyAppearance();
+    renderLogin();
+  };
+  document.getElementById("login-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const username = document.getElementById("l-user").value.trim();
+    const password = document.getElementById("l-pass").value;
+    const res = await apiFetch("/api/auth/login", { method: "POST", body: { username, password } });
+    if (!res.ok) {
+      document.getElementById("login-err").innerHTML = `<div class="alert alert-err">${esc(res.data.error || "Authentication failed")}</div>`;
+      return;
+    }
+    state.auth = res.data;
+    await bootAuthenticated();
+  };
+}
+
+function buildAsciiTopology() {
+  const lines = ["  [π FLUID MESH TOPOLOGY]"];
+  state.infras.forEach((n, idx) => {
+    const branch = idx === state.infras.length - 1 ? "└──" : "├──";
+    const status = n.reachable ? "● UP  " : "✕ DOWN";
+    const ip = (n.tailscale_ips || [])[0] || "-";
+    const held = state.stacks.filter((s) => s.holder === n.name).map((s) => s.name);
+    const m = n.metrics || {};
+    const mem = m.memory || {};
+    const ram = n.reachable ? `RAM ${fmtGiB(mem.used_mb)}/${fmtGiB(mem.total_mb)} (+${fmtGiB(mem.cache_mb)} cache)` : "unreachable";
+    lines.push(`  ${branch} ${status} ${n.name.padEnd(18)} ${ip.padEnd(15)} ${ram}`);
+    if (held.length) {
+      const pad = idx === state.infras.length - 1 ? "      " : "  │   ";
+      lines.push(`${pad}└─ stacks(${held.length}): ${held.join(", ")}`);
+    }
+  });
+  return lines.join("\n");
+}
+
+function renderOverview() {
+  const upNodes = state.infras.filter((n) => n.reachable).length;
+  const totalRunning = state.infras.reduce((a, n) => a + (n.metrics?.docker?.running || 0), 0);
+  const runningJobs = state.jobs.filter((j) => j.status === "running" || j.status === "queued").length;
+
+  const infraRows = state.infras.map((n) => {
+    const m = n.metrics || {};
+    const mem = m.memory || {};
+    const disk = m.disk || {};
+    const usedPct = mem.total_mb ? Math.min(100, (mem.used_mb / mem.total_mb) * 100) : 0;
+    const cachePct = mem.total_mb ? Math.min(100 - usedPct, (mem.cache_mb / mem.total_mb) * 100) : 0;
+    return `
+      <tr>
+        <td class="mono"><b>${esc(n.name)}</b> ${n.self ? '<span class="faint">(local)</span>' : ""}</td>
+        <td>${n.reachable ? '<span class="st st-ok">● online</span>' : '<span class="st st-err">✕ offline</span>'}</td>
+        <td class="mono">${n.reachable ? `${m.cpu_pct ?? 0}% <span class="muted">(${m.cpu_cores || "?"}c)</span>` : "-"}</td>
+        <td>
+          ${n.reachable ? `
+            <div class="bar-track" title="Used ${fmtGiB(mem.used_mb)} + Cache ${fmtGiB(mem.cache_mb)} / Total ${fmtGiB(mem.total_mb)}">
+              <div class="bar-fill ${usedPct > 85 ? "err" : usedPct > 70 ? "warn" : ""}" style="width:${usedPct.toFixed(1)}%"></div>
+              <div class="bar-fill cache" style="width:${cachePct.toFixed(1)}%"></div>
+            </div>
+            <div class="mono" style="font-size:11px;margin-top:2px;">
+              Used <b>${fmtGiB(mem.used_mb)}</b> + Cache ${fmtGiB(mem.cache_mb)} · Avail ${fmtGiB(mem.available_mb)} / ${fmtGiB(mem.total_mb)}
+            </div>
+          ` : "-"}
+        </td>
+        <td class="mono">${n.reachable ? `${disk.used_gb ?? 0}/${disk.total_gb ?? 0} GB (${disk.usage_pct ?? 0}%)` : "-"}</td>
+        <td class="mono">${n.reachable ? `${m.docker?.running ?? 0}/${m.docker?.total ?? 0}` : "-"}</td>
+      </tr>
+    `;
+  }).join("");
+
+  const recentJobs = state.jobs.slice(0, 5).map((j) => `
+    <tr>
+      <td class="mono"><a href="#" data-job="${esc(j.id)}" style="color:var(--accent)">${esc(j.id)}</a></td>
+      <td class="mono">${esc(j.op)}</td>
+      <td class="mono">${esc(j.infra)}</td>
+      <td>${jobStatusGlyph(j.status)}</td>
+      <td class="mono muted">${esc(j.created_at)}</td>
+    </tr>
+  `).join("") || `<tr><td colspan="5" class="muted mono">No jobs recorded yet.</td></tr>`;
+
   return `
-    <div class="gauge-row">
-      <div class="gauge-head">
-        <span>${esc(label)}</span>
-        <span class="mono">${esc(detail)} (${pct}%)</span>
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Fleet Overview</h1>
+        <div class="page-sub">Unified control plane · identity=${esc(state.identity)} · refreshed ${esc(state.lastRefresh || "-")}</div>
       </div>
-      <div class="gauge-bar">
-        <div class="gauge-fill ${cls}" style="width:${Math.min(100, Math.max(0, pct))}%"></div>
+      <div class="btn-row">
+        <button class="btn" id="ov-watch">↻ Watch Sweep</button>
+        <button class="btn" id="ov-reload">↻ Reload Mesh</button>
+        <button class="btn btn-primary" id="ov-deploy">Deploy</button>
       </div>
-    </div>`;
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-label">Infras Online</div>
+        <div class="kpi-value">${upNodes} / ${state.infras.length}</div>
+        <div class="kpi-sub">Tailscale P2P mesh</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Managed Stacks</div>
+        <div class="kpi-value">${state.stacks.length}</div>
+        <div class="kpi-sub">single-writer &amp; replicated</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Containers Up</div>
+        <div class="kpi-value">${totalRunning}</div>
+        <div class="kpi-sub">across online nodes</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Auto-Failover</div>
+        <div class="kpi-value">${state.leases.auto_enabled ? '<span class="st-ok">ON</span>' : '<span class="st-warn">OFF</span>'}</div>
+        <div class="kpi-sub">sync.auto_enabled</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Active Jobs</div>
+        <div class="kpi-value">${runningJobs}</div>
+        <div class="kpi-sub">${state.jobs.length} retained</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Sentinel Fleet Telemetry (RAM: Used + Cache vs Available)</span>
+        <span class="mono muted" style="font-size:11px;">cyan = used · grey = Linux page cache</span>
+      </div>
+      <div class="panel-body flush table-wrap">
+        <table>
+          <thead><tr><th>Infra</th><th>State</th><th>CPU</th><th>Memory Breakdown</th><th>Disk /</th><th>Docker</th></tr></thead>
+          <tbody>${infraRows}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head"><span class="panel-title">Mesh Topology</span></div>
+        <pre class="topo-pre">${esc(buildAsciiTopology())}</pre>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <span class="panel-title">Recent Jobs</span>
+          <button class="btn btn-xs" data-nav="jobs">All Jobs →</button>
+        </div>
+        <div class="panel-body flush table-wrap">
+          <table>
+            <thead><tr><th>ID</th><th>Op</th><th>Infra</th><th>Status</th><th>Created</th></tr></thead>
+            <tbody>${recentJobs}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
-function renderNodes(nodes) {
-  const grid = document.getElementById("nodes-grid");
-  if (!nodes.length) {
-    grid.innerHTML = `<div class="mono">No infras registered.</div>`;
+function renderInfras() {
+  const cards = state.infras.map((n) => {
+    const m = n.metrics || {};
+    const mem = m.memory || {};
+    const disk = m.disk || {};
+    return `
+      <div class="panel">
+        <div class="panel-head">
+          <span class="panel-title">${esc(n.name)} ${n.self ? "· LOCAL" : ""}</span>
+          <span>${n.reachable ? '<span class="st st-ok">● reachable</span>' : '<span class="st st-err">✕ unreachable</span>'}</span>
+        </div>
+        <div class="panel-body">
+          <div class="mono" style="font-size:11.5px;margin-bottom:8px;">
+            DNS: <b>${esc(n.magicdns || "-")}</b> · IP: <b>${esc((n.tailscale_ips || []).join(", ") || "-")}</b>
+          </div>
+          ${n.reachable ? `
+            <div class="kpi-grid" style="margin-bottom:0;">
+              <div class="kpi">
+                <div class="kpi-label">CPU / Load</div>
+                <div class="kpi-value" style="font-size:16px;">${m.cpu_pct ?? 0}%</div>
+                <div class="kpi-sub">load ${(m.load_avg || []).join(" / ")} · ${m.cpu_cores || "?"}c</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">RAM Used / Cache</div>
+                <div class="kpi-value" style="font-size:16px;">${fmtGiB(mem.used_mb)}</div>
+                <div class="kpi-sub">+${fmtGiB(mem.cache_mb)} cache · ${fmtGiB(mem.available_mb)} avail / ${fmtGiB(mem.total_mb)}</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Disk /</div>
+                <div class="kpi-value" style="font-size:16px;">${disk.usage_pct ?? 0}%</div>
+                <div class="kpi-sub">${disk.used_gb ?? 0} / ${disk.total_gb ?? 0} GB</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Uptime</div>
+                <div class="kpi-value" style="font-size:16px;">${fmtUptime(m.uptime_sec)}</div>
+                <div class="kpi-sub">${m.docker?.running ?? 0}/${m.docker?.total ?? 0} containers</div>
+              </div>
+            </div>
+          ` : `<div class="alert alert-err">${esc(n.error || "Peer unreachable")}</div>`}
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  const cRows = state.containers.map((c) => `
+    <tr>
+      <td class="mono"><b>${esc(c.name)}</b></td>
+      <td class="mono muted">${esc(c.project || "-")}</td>
+      <td class="mono muted">${esc(c.image)}</td>
+      <td>${c.state === "running" ? '<span class="st st-ok">● running</span>' : `<span class="st st-warn">○ ${esc(c.state)}</span>`}</td>
+      <td class="mono muted">${esc(c.status)}</td>
+      <td>
+        <div class="btn-row">
+          <button class="btn btn-xs" data-clog="${esc(c.name)}">Logs</button>
+          <button class="btn btn-xs" data-cact="restart" data-cname="${esc(c.name)}">Restart</button>
+          ${c.state === "running"
+            ? `<button class="btn btn-xs btn-warn" data-cact="stop" data-cname="${esc(c.name)}">Stop</button>`
+            : `<button class="btn btn-xs btn-primary" data-cact="start" data-cname="${esc(c.name)}">Start</button>`
+          }
+        </div>
+      </td>
+    </tr>
+  `).join("") || `<tr><td colspan="6" class="muted mono">No containers returned for target infra.</td></tr>`;
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Infras &amp; Containers (Sentinel)</h1>
+        <div class="page-sub">Target infra for container control: <b>${esc(state.targetInfra || state.identity)}</b></div>
+      </div>
+    </div>
+    ${cards}
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Docker Containers (${state.containers.length})</span>
+      </div>
+      <div class="panel-body flush table-wrap">
+        <table>
+          <thead><tr><th>Container</th><th>Project</th><th>Image</th><th>State</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody>${cRows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderStacks() {
+  const rows = state.stacks.map((s) => `
+    <tr>
+      <td class="mono"><b>${esc(s.name)}</b></td>
+      <td class="mono">${esc(s.placement)}</td>
+      <td class="mono"><b>${esc(s.holder || "-")}</b> <span class="faint">e${esc(s.epoch ?? 0)}</span></td>
+      <td>${s.status === "running" || s.status === "replicated" ? `<span class="st st-ok">● ${esc(s.status)}</span>` : `<span class="st st-muted">○ ${esc(s.status)}</span>`}</td>
+      <td class="mono muted">${esc((s.carriers || []).join(", "))}</td>
+      <td class="mono muted">${esc(s.replication?.mode || "-")} ${s.backup ? "· bak" : ""}</td>
+      <td>
+        <div class="btn-row">
+          <button class="btn btn-xs" data-sop="place" data-stack="${esc(s.name)}">Place</button>
+          <button class="btn btn-xs" data-sop="place.adopt" data-stack="${esc(s.name)}">Adopt</button>
+          <button class="btn btn-xs" data-sop="move" data-stack="${esc(s.name)}">Move →</button>
+          <button class="btn btn-xs" data-sop="snapshot" data-stack="${esc(s.name)}">Snap</button>
+          ${s.backup ? `<button class="btn btn-xs" data-sop="backup" data-stack="${esc(s.name)}">Backup</button>` : ""}
+          <button class="btn btn-xs btn-danger" data-sop="release" data-stack="${esc(s.name)}">Release</button>
+        </div>
+      </td>
+    </tr>
+  `).join("");
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Stacks &amp; Placement</h1>
+        <div class="page-sub">Full lifecycle control · target=${esc(state.targetInfra || state.identity)}</div>
+      </div>
+      <div class="btn-row">
+        <button class="btn" id="st-place-all">Place All</button>
+        <button class="btn btn-danger" id="st-release-all">Release All</button>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-body flush table-wrap">
+        <table>
+          <thead><tr><th>Stack</th><th>Mode</th><th>Holder / Epoch</th><th>Status</th><th>Carriers</th><th>Repl / Bak</th><th>Actions</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderOpsConsole() {
+  const rows = state.ops.map((op) => `
+    <tr>
+      <td class="mono"><b>${esc(op.name)}</b></td>
+      <td class="mono muted">${esc(op.group)}</td>
+      <td>${esc(op.summary)}</td>
+      <td class="mono muted">${esc(op.cli_usage)}</td>
+      <td class="mono">${op.danger === "destructive" ? '<span class="st-err">destructive</span>' : op.danger === "confirm" ? '<span class="st-warn">confirm</span>' : '<span class="st-ok">safe</span>'}</td>
+      <td class="mono muted">${esc(op.kind)}</td>
+      <td><button class="btn btn-xs btn-primary" data-run-op="${esc(op.name)}">Run →</button></td>
+    </tr>
+  `).join("");
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Operations Console (100% CLI Parity)</h1>
+        <div class="page-sub">Auto-generated from <code>GET /api/v1/ops</code> · single source of truth with <code>fluid</code> CLI</div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-body flush table-wrap">
+        <table>
+          <thead><tr><th>Operation</th><th>Group</th><th>Summary</th><th>CLI Equivalent</th><th>Danger</th><th>Kind</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function jobStatusGlyph(st) {
+  if (st === "succeeded") return '<span class="st st-ok">● succeeded</span>';
+  if (st === "running") return '<span class="st st-accent"><span class="pi-spin">π</span> running</span>';
+  if (st === "queued") return '<span class="st st-muted">◐ queued</span>';
+  if (st === "cancelled") return '<span class="st st-warn">○ cancelled</span>';
+  return `<span class="st st-err">✕ ${esc(st)}</span>`;
+}
+
+function renderJobs() {
+  const rows = state.jobs.map((j) => `
+    <tr class="${j.id === state.activeJobId ? "active-row" : ""}">
+      <td class="mono"><a href="#" data-job="${esc(j.id)}" style="color:var(--accent)">${esc(j.id)}</a></td>
+      <td class="mono"><b>${esc(j.op)}</b></td>
+      <td class="mono">${esc(j.infra)}</td>
+      <td>${jobStatusGlyph(j.status)}</td>
+      <td class="mono">${j.rc ?? "-"}</td>
+      <td class="mono muted">${esc(j.created_at)}</td>
+      <td>
+        ${j.status === "running" || j.status === "queued"
+          ? `<button class="btn btn-xs btn-danger" data-jcancel="${esc(j.id)}">Cancel</button>`
+          : `<button class="btn btn-xs" data-job="${esc(j.id)}">Logs</button>`}
+      </td>
+    </tr>
+  `).join("") || `<tr><td colspan="7" class="muted mono">No jobs yet.</td></tr>`;
+
+  const logsHtml = state.activeJobLogs.map((l) => {
+    const cls = l.stream === "stderr" ? "term-line-err" : l.stream === "meta" ? "term-line-meta" : "";
+    return `<div class="${cls}">[${esc(l.ts)}] ${esc(l.line)}</div>`;
+  }).join("");
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Jobs &amp; Live SSE Stream</h1>
+        <div class="page-sub">Asynchronous execution logs streamed in real time from Fluid daemon</div>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head"><span class="panel-title">Job Queue (${state.jobs.length})</span></div>
+        <div class="panel-body flush table-wrap">
+          <table>
+            <thead><tr><th>Job ID</th><th>Op</th><th>Infra</th><th>Status</th><th>RC</th><th>Created</th><th></th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <span class="panel-title">Live Stream · ${esc(state.activeJobId || "select a job")}</span>
+        </div>
+        <div class="panel-body">
+          <div class="term" id="job-sse-term">${logsHtml || '<span class="muted">Select a job on the left to stream logs.</span>'}</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderReplication() {
+  const contRows = (state.replication.continuous || []).map((c) => `
+    <tr>
+      <td class="mono"><b>${esc(c.service || c.stack || "-")}</b></td>
+      <td class="mono">${esc(c.mode || "-")}</td>
+      <td class="mono">${esc(c.state || "-")}</td>
+      <td class="mono">${c.synced_pct != null ? `${c.synced_pct}%` : "-"}</td>
+    </tr>
+  `).join("") || `<tr><td colspan="4" class="muted mono">No continuous Syncthing folders reported.</td></tr>`;
+
+  const bakRows = (state.backups.files || []).map((f) => `
+    <tr>
+      <td class="mono">${esc(f.name)}</td>
+      <td class="mono">${fmtBytes(f.size_bytes)}</td>
+      <td class="mono muted">${esc(f.modified_at)}</td>
+    </tr>
+  `).join("") || `<tr><td colspan="3" class="muted mono">No local backup archives found.</td></tr>`;
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Replication &amp; Backups</h1>
+        <div class="page-sub">Syncthing continuous sync · Snapshot rsync · GPG encrypted backups</div>
+      </div>
+      <div class="btn-row">
+        <button class="btn" id="rep-apply">Apply Syncthing</button>
+        <button class="btn btn-primary" id="bak-all">Run Backup All</button>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head"><span class="panel-title">Continuous Replication (Syncthing)</span></div>
+        <div class="panel-body flush table-wrap">
+          <table>
+            <thead><tr><th>Stack</th><th>Mode</th><th>State</th><th>Synced</th></tr></thead>
+            <tbody>${contRows}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <span class="panel-title">Encrypted Backups (${(state.backups.files || []).length})</span>
+          <span class="mono muted" style="font-size:11px;">GPG=${state.backups.gpg_enabled ? "ON" : "OFF"} · rclone=${state.backups.rclone_enabled ? "ON" : "OFF"}</span>
+        </div>
+        <div class="panel-body flush table-wrap">
+          <table>
+            <thead><tr><th>Archive</th><th>Size</th><th>Modified</th></tr></thead>
+            <tbody>${bakRows}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderCI() {
+  const rows = state.ciContracts.map((c) => `
+    <tr>
+      <td class="mono"><b>${esc(c.name)}</b></td>
+      <td class="mono">${esc(c.placement || "-")}</td>
+      <td class="mono muted">${esc((c.carriers || []).join(", "))}</td>
+      <td class="mono muted">${esc(c.description || "-")}</td>
+    </tr>
+  `).join("") || `<tr><td colspan="4" class="muted mono">No external CI contracts found.</td></tr>`;
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">External CI Stacks</h1>
+        <div class="page-sub">Registered from <code>external-stacks.jsonc</code></div>
+      </div>
+      <div class="btn-row">
+        <button class="btn" id="ci-val">Validate CI Contracts</button>
+        <button class="btn" id="ci-setup">Setup Status</button>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-body flush table-wrap">
+        <table>
+          <thead><tr><th>Stack</th><th>Placement</th><th>Carriers</th><th>Description</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderConfig() {
+  const files = ["fluid.jsonc", "stacks.jsonc", "infras.json", "external-stacks.jsonc"];
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Configuration</h1>
+        <div class="page-sub">Read-only non-secret manifests (secrets stay in .env zero-touch)</div>
+      </div>
+      <div class="btn-row">
+        <select class="inline-select" id="cfg-select">
+          ${files.map((f) => `<option value="${f}" ${f === state.configFile ? "selected" : ""}>${f}</option>`).join("")}
+        </select>
+        <button class="btn" id="cfg-reload">↻ Reload Mesh</button>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><span class="panel-title">${esc(state.configFile)}</span></div>
+      <div class="panel-body"><pre class="term" style="max-height:68vh;">${esc(state.configContent)}</pre></div>
+    </div>
+  `;
+}
+
+function renderSettings() {
+  const s = state.settings;
+  const ns = state.notifyStatus;
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Settings &amp; Notifications</h1>
+        <div class="page-sub">Persistent UI preferences &amp; centralized Fluid Telegram notifier</div>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head"><span class="panel-title">Appearance &amp; Polling</span></div>
+        <div class="panel-body">
+          <div class="field">
+            <label>Theme</label>
+            <select id="set-theme">
+              <option value="light" ${s.theme === "light" ? "selected" : ""}>Light (KπX Cyan Mist)</option>
+              <option value="dark" ${s.theme === "dark" ? "selected" : ""}>Dark (Linux Grey)</option>
+              <option value="system" ${s.theme === "system" ? "selected" : ""}>System Default</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Density</label>
+            <select id="set-density">
+              <option value="compact" ${s.density === "compact" ? "selected" : ""}>Compact</option>
+              <option value="normal" ${s.density === "normal" ? "selected" : ""}>Normal</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Refresh Interval (seconds)</label>
+            <input type="number" id="set-refresh" min="2" max="60" value="${esc(s.refresh_sec)}" />
+          </div>
+          <button class="btn btn-primary" id="set-save">Save Settings</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><span class="panel-title">Centralized Telegram Notifier</span></div>
+        <div class="panel-body">
+          <div class="alert ${ns.configured ? "" : "alert-warn"}">
+            Status: <b>${ns.configured ? "● CONFIGURED" : "○ NOT CONFIGURED"}</b><br/>
+            <code>TELEGRAM_FLUID_TOKEN</code>: ${ns.token_present ? "present" : "missing"} ·
+            <code>TELEGRAM_CHAT_ID</code>: ${ns.chat_id_present ? esc(ns.chat_id_hint) : "missing"}
+          </div>
+          <div class="field">
+            <label>Test Message</label>
+            <input type="text" id="tg-msg" value="Test notification from Fluid Board" />
+          </div>
+          <button class="btn btn-primary" id="tg-test">Send Test Notification →</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderAudit() {
+  const rows = state.audit.map((e) => `
+    <tr>
+      <td class="mono muted">${esc(e.ts)}</td>
+      <td class="mono"><b>${esc(e.user)}</b> <span class="faint">(${esc(e.role)})</span></td>
+      <td class="mono">${esc(e.op || e.path)}</td>
+      <td class="mono muted">${esc(e.infra || "-")}</td>
+      <td class="mono">${e.status < 400 ? `<span class="st-ok">${e.status}</span>` : `<span class="st-err">${e.status}</span>`}</td>
+      <td class="mono muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;">${esc(JSON.stringify(e.params || {}))}</td>
+    </tr>
+  `).join("") || `<tr><td colspan="6" class="muted mono">No audit entries yet.</td></tr>`;
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Audit Log</h1>
+        <div class="page-sub">Append-only record of all logins and mutating control-plane actions</div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-body flush table-wrap">
+        <table>
+          <thead><tr><th>Timestamp</th><th>User</th><th>Operation</th><th>Infra</th><th>HTTP</th><th>Params (redacted)</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function render() {
+  applyAppearance();
+  if (!state.auth?.authenticated) {
+    renderLogin();
     return;
   }
-  grid.innerHTML = nodes.map(n => {
-    const m = n.metrics;
-    const ips = (n.tailscale_ips || []).join(", ") || "—";
-    if (!n.reachable || !m) {
-      return `
-        <div class="node-card offline">
-          <div class="node-head">
-            <div>
-              <div class="node-name">${esc(n.name)}</div>
-              <div class="mono">${esc(n.magicdns || "—")} · ${esc(ips)}</div>
-            </div>
-            <div class="badges">
-              ${n.self ? '<span class="pill accent">SELF</span>' : ""}
-              <span class="pill warn">OFFLINE</span>
-            </div>
-          </div>
-          <div class="mono">${esc(n.error || "Peer unreachable")}</div>
-        </div>`;
-    }
-    const h = recordHistory(n.name, m.cpu.usage_pct, m.memory.usage_pct);
-    const alertCount = (m.alerts || []).length;
-    const hasCrit = (m.alerts || []).some(a => a.level === "crit");
-    return `
-      <div class="node-card">
-        <div class="node-head">
-          <div>
-            <div class="node-name">${esc(n.name)}</div>
-            <div class="mono">${esc(n.magicdns || m.hostname)} · ${esc(ips)}</div>
-          </div>
-          <div class="badges">
-            ${n.self ? '<span class="pill accent">SELF</span>' : ""}
-            <span class="pill ok">ONLINE</span>
-            ${alertCount ? `<span class="pill ${hasCrit ? "crit" : "warn"}">${alertCount} alert${alertCount > 1 ? "s" : ""}</span>` : ""}
-          </div>
-        </div>
 
-        <div class="gauges">
-          ${renderGauge("CPU", m.cpu.usage_pct, `${m.cpu.cores} cores`, 80, 95)}
-          ${renderGauge("Memory", m.memory.usage_pct, `${(m.memory.used_mb / 1024).toFixed(1)} / ${(m.memory.total_mb / 1024).toFixed(1)} GB (${(m.memory.available_mb / 1024).toFixed(1)} GB avail)`, 80, 92)}
-          ${renderGauge("Disk (/)", m.disk.usage_pct, `${m.disk.used_gb} / ${m.disk.total_gb} GB`, 80, 90)}
-        </div>
-
-        <div class="spark-row">
-          <div class="spark-box">
-            <div class="spark-title"><span>CPU trend</span><span>${m.cpu.usage_pct}%</span></div>
-            ${sparklineSvg(h.cpu, "#38bdf8")}
-          </div>
-          <div class="spark-box">
-            <div class="spark-title"><span>RAM trend</span><span>${m.memory.usage_pct}%</span></div>
-            ${sparklineSvg(h.mem, "#818cf8")}
-          </div>
-        </div>
-
-        <div class="node-meta">
-          <div>Load: <strong>${esc((m.cpu.load_avg || []).join(" / "))}</strong></div>
-          <div>Uptime: <strong>${esc(fmtUptime(m.uptime_sec))}</strong></div>
-          <div>Containers: <strong>${m.containers.running} / ${m.containers.total}</strong></div>
-          <div>Net: <strong>↓${esc(fmtBytes(m.network.rx_bytes))} ↑${esc(fmtBytes(m.network.tx_bytes))}</strong></div>
-          <div>Kernel: <span class="mono">${esc(m.kernel)}</span></div>
-          <div>Swap: <span class="mono">${(m.memory.swap_used_mb / 1024).toFixed(1)} / ${(m.memory.swap_total_mb / 1024).toFixed(1)} GB</span></div>
-        </div>
-      </div>`;
-  }).join("");
-}
-
-function renderContainers(nodes) {
-  const nodeSelect = document.getElementById("container-node-filter");
-  const prevNode = nodeSelect.value;
-  const nodeNames = nodes.map(n => n.name);
-  nodeSelect.innerHTML = `<option value="all">All nodes</option>` +
-    nodeNames.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join("");
-  if (nodeNames.includes(prevNode)) nodeSelect.value = prevNode;
-
-  const q = (document.getElementById("container-search").value || "").toLowerCase();
-  const nodeFilter = nodeSelect.value;
-  const stateFilter = document.getElementById("container-state-filter").value;
-
-  const rows = [];
-  for (const n of nodes) {
-    const items = n.metrics?.containers?.items || [];
-    for (const c of items) {
-      if (nodeFilter !== "all" && n.name !== nodeFilter) continue;
-      if (stateFilter === "running" && c.state !== "running") continue;
-      if (stateFilter === "exited" && c.state === "running") continue;
-      if (stateFilter === "unhealthy" && c.health !== "unhealthy") continue;
-      if (q && !(`${n.name} ${c.name} ${c.image} ${c.status}`.toLowerCase().includes(q))) continue;
-      rows.push({ node: n.name, ...c });
-    }
-  }
-
-  const body = document.getElementById("containers-body");
-  body.innerHTML = rows.map(c => {
-    const stCls = c.state === "running" ? "ok" : (c.state === "restarting" ? "crit" : "warn");
-    const hCls = c.health === "healthy" ? "ok" : (c.health === "unhealthy" ? "crit" : "");
-    return `
-      <tr>
-        <td class="mono">${esc(c.node)}</td>
-        <td><strong>${esc(c.name)}</strong></td>
-        <td class="mono">${esc(c.image)}</td>
-        <td><span class="pill ${stCls}">${esc(c.state)}</span></td>
-        <td>${c.health !== "none" ? `<span class="pill ${hCls}">${esc(c.health)}</span>` : '<span class="mono">—</span>'}</td>
-        <td class="mono">${esc(c.status)}</td>
-      </tr>`;
-  }).join("") || `<tr><td colspan="6" class="mono">No matching containers.</td></tr>`;
-}
-
-function renderAlertsAndConfig(nodes, health, cfg) {
-  const alerts = [];
-  for (const n of nodes) {
-    if (!n.reachable) {
-      alerts.push({ node: n.name, level: "warn", kind: "peer", message: "Peer unreachable" });
-      continue;
-    }
-    for (const a of (n.metrics?.alerts || [])) {
-      alerts.push({ node: n.name, ...a });
-    }
-  }
-
-  const list = document.getElementById("alerts-list");
-  list.innerHTML = alerts.map(a => `
-    <div class="alert-item ${esc(a.level)}">
-      <div>
-        <strong>${esc(a.node)}</strong> — ${esc(a.message)}
-      </div>
-      <span class="pill ${esc(a.level)}">${esc(a.level.toUpperCase())} · ${esc(a.kind)}</span>
-    </div>
-  `).join("") || `<div class="pill ok">All reachable infras healthy — zero active alerts</div>`;
-
-  const sync = cfg?.sync || {};
-  const snap = cfg?.snapshot || {};
-  const rows = [
-    ["Primary Node Identity", health.identity],
-    ["Auto-Failover Enabled", String(health.auto_enabled)],
-    ["Heartbeat / TTL", `${health.heartbeat_sec}s / ${health.ttl_sec}s`],
-    ["Successor Window (K)", String(health.successor_window_k)],
-    ["Config Reload Generation", String(health.reload_generation)],
-    ["Snapshot Interval / Keep", `${snap.interval_sec ?? "—"}s / keep ${snap.keep ?? "—"}`],
+  const navItems = [
+    { id: "overview", label: "Overview", section: "Fleet" },
+    { id: "infras", label: "Infras & Containers", count: state.infras.length },
+    { id: "stacks", label: "Stacks & Placement", count: state.stacks.length },
+    { id: "ops", label: "Operations Console", section: "Control" },
+    { id: "jobs", label: "Jobs & SSE Logs", count: state.jobs.length },
+    { id: "replication", label: "Replication & Backups" },
+    { id: "ci", label: "External CI Stacks" },
+    { id: "config", label: "Config Manifests", section: "System" },
+    { id: "settings", label: "Settings & Telegram" },
+    { id: "audit", label: "Audit Log" },
   ];
-  document.getElementById("config-body").innerHTML = rows.map(
-    ([k, v]) => `<tr><td>${esc(k)}</td><td class="mono">${esc(v)}</td></tr>`
-  ).join("");
-  return alerts.length;
+
+  const navHtml = navItems.map((it) => `
+    ${it.section ? `<div class="nav-section">${esc(it.section)}</div>` : ""}
+    <button class="nav-item ${state.view === it.id ? "active" : ""}" data-nav="${it.id}">
+      <span>${esc(it.label)}</span>
+      ${it.count != null ? `<span class="nav-count">${it.count}</span>` : ""}
+    </button>
+  `).join("");
+
+  let bodyHtml = "";
+  if (state.view === "overview") bodyHtml = renderOverview();
+  else if (state.view === "infras") bodyHtml = renderInfras();
+  else if (state.view === "stacks") bodyHtml = renderStacks();
+  else if (state.view === "ops") bodyHtml = renderOpsConsole();
+  else if (state.view === "jobs") bodyHtml = renderJobs();
+  else if (state.view === "replication") bodyHtml = renderReplication();
+  else if (state.view === "ci") bodyHtml = renderCI();
+  else if (state.view === "config") bodyHtml = renderConfig();
+  else if (state.view === "settings") bodyHtml = renderSettings();
+  else if (state.view === "audit") bodyHtml = renderAudit();
+
+  const infraOpts = [
+    `<option value="">Local (${esc(state.identity || "self")})</option>`,
+    ...state.infras.filter((n) => !n.self).map((n) => `<option value="${esc(n.name)}" ${state.targetInfra === n.name ? "selected" : ""}>${esc(n.name)}</option>`),
+  ].join("");
+
+  $app().innerHTML = `
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <img src="/fluid_logo.png" alt="Fluid" />
+          <span class="brand-name">Fluid</span>
+          <span class="brand-tag">${state.auth.mock ? "MOCK" : "P2P"}</span>
+        </div>
+        <div class="topbar-controls">
+          <span class="mono muted" style="font-size:11px;">Target:</span>
+          <select class="inline-select" id="tb-infra">${infraOpts}</select>
+          <button class="btn btn-xs ${state.leases.auto_enabled ? "" : "btn-warn"}" id="tb-auto">
+            Auto: ${state.leases.auto_enabled ? "ON" : "OFF"}
+          </button>
+          <button class="btn btn-xs" id="tb-refresh">↻</button>
+        </div>
+        <div class="topbar-right">
+          <button class="btn btn-xs" id="tb-theme">Theme: ${esc(state.settings.theme)}</button>
+          <span class="mono muted" style="font-size:11.5px;">${esc(state.auth.user)} <span class="faint">[${esc(state.auth.role)}]</span></span>
+          <button class="btn btn-xs" id="tb-logout">Sign out</button>
+        </div>
+      </header>
+      <aside class="sidebar">
+        <div>${navHtml}</div>
+        <div class="sidebar-foot">
+          π control plane<br/>
+          <span class="faint">CLI ⇄ /api/v1 ⇄ UI</span>
+        </div>
+      </aside>
+      <main class="main">
+        ${state.error ? `<div class="alert alert-err">${esc(state.error)}</div>` : ""}
+        ${bodyHtml}
+      </main>
+    </div>
+  `;
+
+  bindEvents();
 }
 
-async function refresh() {
-  const errBox = document.getElementById("err-box");
-  try {
-    const [health, cluster, leases, cont, cfg] = await Promise.all([
-      fetchJson("/api/health"),
-      fetchJson("/api/cluster/metrics"),
-      fetchJson("/api/leases"),
-      fetchJson("/api/continuous"),
-      fetchJson("/api/config"),
-    ]);
-    errBox.style.display = "none";
-    latestCluster = cluster;
+function bindEvents() {
+  document.querySelectorAll("[data-nav]").forEach((el) => {
+    el.onclick = () => {
+      state.view = el.getAttribute("data-nav");
+      refreshData();
+    };
+  });
+  document.querySelectorAll("[data-job]").forEach((el) => {
+    el.onclick = (e) => {
+      e.preventDefault();
+      state.view = "jobs";
+      selectJob(el.getAttribute("data-job"));
+    };
+  });
 
-    document.getElementById("node-subtitle").textContent =
-      `Control node: ${health.identity} · heartbeat ${health.heartbeat_sec}s · TTL ${health.ttl_sec}s · gen ${health.reload_generation}`;
+  const tbInfra = document.getElementById("tb-infra");
+  if (tbInfra) tbInfra.onchange = () => { state.targetInfra = tbInfra.value; refreshData(); };
 
-    const hp = document.getElementById("health-pill");
-    hp.textContent = health.ok ? "API healthy" : "API degraded";
-    hp.className = `pill ${health.ok ? "ok" : "crit"}`;
+  const tbAuto = document.getElementById("tb-auto");
+  if (tbAuto) tbAuto.onclick = () => runOp("auto", { action: state.leases.auto_enabled ? "off" : "on" }, { openJob: false });
 
-    const ap = document.getElementById("auto-pill");
-    ap.textContent = `auto: ${health.auto_enabled ? "on" : "off"}`;
-    ap.className = `pill ${health.auto_enabled ? "ok" : "warn"}`;
+  const tbRef = document.getElementById("tb-refresh");
+  if (tbRef) tbRef.onclick = () => refreshData();
 
-    const nodes = cluster.nodes || [];
-    const online = nodes.filter(n => n.reachable).length;
-    const totalRunning = nodes.reduce((s, n) => s + (n.metrics?.containers?.running || 0), 0);
-    const totalContainers = nodes.reduce((s, n) => s + (n.metrics?.containers?.total || 0), 0);
-    const held = Object.values(leases.held || {}).sort((a, b) => a.service.localeCompare(b.service));
+  const tbTheme = document.getElementById("tb-theme");
+  if (tbTheme) tbTheme.onclick = async () => {
+    const order = ["light", "dark", "system"];
+    const next = order[(order.indexOf(state.settings.theme) + 1) % order.length];
+    state.settings.theme = next;
+    applyAppearance();
+    render();
+    if (isAdmin()) {
+      await apiFetch("/api/settings", { method: "PUT", body: { theme: next } });
+    }
+  };
 
-    renderNodes(nodes);
-    renderContainers(nodes);
-    const alertCount = renderAlertsAndConfig(nodes, health, cfg);
+  const tbLogout = document.getElementById("tb-logout");
+  if (tbLogout) tbLogout.onclick = async () => {
+    await apiFetch("/api/auth/logout", { method: "POST", body: {} });
+    state.auth = null;
+    stopRefresh();
+    render();
+  };
 
-    document.getElementById("kpi-nodes").textContent = `${online} / ${nodes.length}`;
-    document.getElementById("kpi-containers").textContent = `${totalRunning} / ${totalContainers}`;
-    document.getElementById("kpi-leases").textContent = String(held.length);
-    document.getElementById("kpi-alerts").textContent = String(alertCount);
-    document.getElementById("kpi-alerts").style.color = alertCount > 0 ? "var(--warn)" : "var(--ok)";
+  // Overview buttons
+  const ovWatch = document.getElementById("ov-watch");
+  if (ovWatch) ovWatch.onclick = () => runOp("watch", {});
+  const ovReload = document.getElementById("ov-reload");
+  if (ovReload) ovReload.onclick = () => runOp("reload", {}, { openJob: false });
+  const ovDeploy = document.getElementById("ov-deploy");
+  if (ovDeploy) ovDeploy.onclick = () => runOp("deploy", {});
 
-    document.getElementById("leases-body").innerHTML = held.map(l => `
-      <tr>
-        <td><strong>${esc(l.service)}</strong></td>
-        <td class="mono">${esc(l.holder)}</td>
-        <td><span class="pill ${l.status === "running" ? "ok" : "warn"}">${esc(l.status)}</span></td>
-        <td class="mono">${esc(l.epoch)}</td>
-        <td class="mono" title="${esc(l.timestamp)}">${esc(relTime(l.timestamp))}</td>
-      </tr>
-    `).join("") || '<tr><td colspan="5" class="mono">No active leases.</td></tr>';
+  // Container controls
+  document.querySelectorAll("[data-clog]").forEach((el) => {
+    el.onclick = () => showContainerLogs(el.getAttribute("data-clog"));
+  });
+  document.querySelectorAll("[data-cact]").forEach((el) => {
+    el.onclick = () => containerAction(el.getAttribute("data-cname"), el.getAttribute("data-cact"));
+  });
 
-    const syncStacks = cont.stacks || [];
-    document.getElementById("sync-body").innerHTML = syncStacks.map(s => `
-      <tr>
-        <td><strong>${esc(s.stack)}</strong></td>
-        <td class="mono">${esc(s.folder_id)}</td>
-        <td class="mono">${esc(s.holder)}</td>
-        <td class="mono">${esc((s.successors || []).join(", ") || "—")}</td>
-        <td><span class="pill ${s.ok ? "ok" : "warn"}">${s.ok ? "synced" : "pending"}</span></td>
-      </tr>
-    `).join("") || '<tr><td colspan="5" class="mono">No continuous sync stacks.</td></tr>';
+  // Stack controls
+  document.querySelectorAll("[data-sop]").forEach((el) => {
+    el.onclick = () => {
+      const op = el.getAttribute("data-sop");
+      const name = el.getAttribute("data-stack");
+      const st = state.stacks.find((s) => s.name === name);
+      if (op === "move" && st) return openMoveWizard(st);
+      if (op === "release") {
+        return confirmAction(
+          `Release Stack · ${name}`,
+          `This stops "${name}" on ${state.targetInfra || state.identity} and releases its lease.`,
+          name,
+          () => runOp("release", { stack: name })
+        );
+      }
+      if (op === "backup") return runOp("backup", { target: name });
+      return runOp(op, { stack: name });
+    };
+  });
 
-    document.getElementById("last-updated").textContent =
-      `Last updated: ${new Date().toLocaleTimeString()}`;
-  } catch (err) {
-    errBox.textContent = `API error: ${err.message}`;
-    errBox.style.display = "block";
-    const hp = document.getElementById("health-pill");
-    hp.textContent = "unreachable";
-    hp.className = "pill crit";
+  const stPlaceAll = document.getElementById("st-place-all");
+  if (stPlaceAll) stPlaceAll.onclick = () => confirmAction("Place All Stacks", "Place all eligible stacks on target infra?", "place-all", () => runOp("place.all", { force: true }));
+  const stRelAll = document.getElementById("st-release-all");
+  if (stRelAll) stRelAll.onclick = () => confirmAction("Release All Stacks", "Stop ALL local stacks and release all leases?", "release-all", () => runOp("release.all", {}));
+
+  // Operations Console
+  document.querySelectorAll("[data-run-op]").forEach((el) => {
+    el.onclick = () => {
+      const name = el.getAttribute("data-run-op");
+      const spec = state.ops.find((o) => o.name === name);
+      const defaults = {};
+      Object.entries(spec?.params || {}).forEach(([k, v]) => {
+        if (v.default !== undefined) defaults[k] = v.default;
+      });
+      openModal({
+        title: `Run Operation · ${name}`,
+        bodyHtml: `
+          <div class="alert">CLI equivalent: <code>${esc(spec?.cli_usage || name)}</code></div>
+          <div class="field">
+            <label>JSON Parameters</label>
+            <textarea id="op-json" rows="6">${esc(JSON.stringify(defaults, null, 2))}</textarea>
+          </div>
+        `,
+        actions: [
+          { label: "Cancel", cls: "btn", onClick: closeModal },
+          {
+            label: `Execute ${name} →`,
+            cls: spec?.danger === "destructive" ? "btn btn-danger" : "btn btn-primary",
+            onClick: async () => {
+              let params = {};
+              try {
+                params = JSON.parse(document.getElementById("op-json").value || "{}");
+              } catch (err) {
+                return toast("Invalid JSON parameters", "err");
+              }
+              closeModal();
+              await runOp(name, params);
+            },
+          },
+        ],
+      });
+    };
+  });
+
+  // Job cancel
+  document.querySelectorAll("[data-jcancel]").forEach((el) => {
+    el.onclick = async () => {
+      const id = el.getAttribute("data-jcancel");
+      const res = await apiFetch(`/api/v1/jobs/${encodeURIComponent(id)}/cancel${infraQuery()}`, { method: "POST", body: {} });
+      if (res.ok) { toast(`Job ${id} cancelled`); refreshData(); }
+    };
+  });
+
+  // Replication & Backups
+  const repApply = document.getElementById("rep-apply");
+  if (repApply) repApply.onclick = () => runOp("continuous", { action: "apply" });
+  const bakAll = document.getElementById("bak-all");
+  if (bakAll) bakAll.onclick = () => runOp("backup", { target: "all" });
+
+  // CI
+  const ciVal = document.getElementById("ci-val");
+  if (ciVal) ciVal.onclick = () => runOp("ci", { action: "validate" }, { openJob: false });
+  const ciSetup = document.getElementById("ci-setup");
+  if (ciSetup) ciSetup.onclick = () => runOp("setup", { action: "status" });
+
+  // Config
+  const cfgSel = document.getElementById("cfg-select");
+  if (cfgSel) cfgSel.onchange = () => { state.configFile = cfgSel.value; refreshData(); };
+  const cfgRel = document.getElementById("cfg-reload");
+  if (cfgRel) cfgRel.onclick = () => runOp("reload", {}, { openJob: false });
+
+  // Settings
+  const setSave = document.getElementById("set-save");
+  if (setSave) setSave.onclick = async () => {
+    const patch = {
+      theme: document.getElementById("set-theme").value,
+      density: document.getElementById("set-density").value,
+      refresh_sec: Number(document.getElementById("set-refresh").value || 5),
+    };
+    const res = await apiFetch("/api/settings", { method: "PUT", body: patch });
+    if (res.ok) {
+      state.settings = res.data;
+      applyAppearance();
+      startRefresh();
+      toast("Settings saved");
+      render();
+    } else {
+      toast(res.data.error || "Failed to save settings", "err");
+    }
+  };
+  const tgTest = document.getElementById("tg-test");
+  if (tgTest) tgTest.onclick = async () => {
+    const body = document.getElementById("tg-msg").value.trim();
+    const res = await apiFetch("/api/v1/notify/test", { method: "POST", body: { body } });
+    if (res.ok && res.data.ok) toast("Telegram test notification sent");
+    else toast(`Telegram notify: ${res.data.reason || res.data.error || res.status}`, "warn");
+  };
+}
+
+async function bootAuthenticated() {
+  const setR = await apiFetch("/api/settings");
+  if (setR.ok) state.settings = setR.data;
+  applyAppearance();
+  await refreshData();
+  startRefresh();
+}
+
+async function boot() {
+  applyAppearance();
+  const me = await apiFetch("/api/auth/me");
+  if (me.ok && me.data.authenticated) {
+    state.auth = me.data;
+    await bootAuthenticated();
+  } else {
+    state.auth = null;
+    renderLogin();
   }
 }
 
-function setupTabs() {
-  document.querySelectorAll("nav.tabs button.tab").forEach(btn => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll("nav.tabs button.tab").forEach(b => b.classList.remove("active"));
-      document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
-      btn.classList.add("active");
-      document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
-    });
-  });
-}
-
-function setupRefreshSchedule() {
-  const sel = document.getElementById("interval-select");
-  const apply = () => {
-    if (refreshTimer) clearInterval(refreshTimer);
-    const ms = Number(sel.value);
-    if (ms > 0) refreshTimer = setInterval(refresh, ms);
-  };
-  sel.addEventListener("change", apply);
-  apply();
-}
-
-["container-search", "container-node-filter", "container-state-filter"].forEach(id => {
-  document.getElementById(id).addEventListener("input", () => {
-    if (latestCluster) renderContainers(latestCluster.nodes || []);
-  });
-});
-
-document.getElementById("refresh-btn").addEventListener("click", refresh);
-setupTabs();
-setupRefreshSchedule();
-refresh();
+boot();

@@ -8,8 +8,19 @@ services:
       dockerfile: Dockerfile
     container_name: fluid-board
     restart: unless-stopped
+    environment:
+      FLUID_BOARD_ADMIN_USER: ${FLUID_BOARD_ADMIN_USER:-admin}
+      FLUID_BOARD_ADMIN_PASSWORD: ${FLUID_BOARD_ADMIN_PASSWORD:-}
+      FLUID_BOARD_VIEWER_USER: ${FLUID_BOARD_VIEWER_USER:-}
+      FLUID_BOARD_VIEWER_PASSWORD: ${FLUID_BOARD_VIEWER_PASSWORD:-}
+      FLUID_BOARD_SESSION_SECRET: ${FLUID_BOARD_SESSION_SECRET:-}
+      FLUID_DEPLOY_TOKEN: ${FLUID_DEPLOY_TOKEN:-}
+      FLUID_API_SOCK: /run/fluid/api.sock
+      FLUID_BOARD_DATA_DIR: /data
+      FLUID_BOARD_PORT: 8080
     volumes:
       - ${FLUID_RUN_DIR:-${HOME}/.local/share/fluid/run}:/run/fluid
+      - fluid_board_data:/data
     networks:
       - proxy
     labels:
@@ -19,8 +30,10 @@ services:
       - "traefik.http.routers.fluid-board.entrypoints=websecure"
       - "traefik.http.routers.fluid-board.tls=true"
       - "traefik.http.routers.fluid-board.tls.certresolver=myresolver"
-      - "traefik.http.routers.fluid-board.middlewares=auth@docker"
-      - "traefik.http.services.fluid-board.loadbalancer.server.port=80"
+      - "traefik.http.services.fluid-board.loadbalancer.server.port=8080"
+
+volumes:
+  fluid_board_data:
 
 networks:
   proxy:

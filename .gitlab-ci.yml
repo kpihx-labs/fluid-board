@@ -7,6 +7,25 @@ variables:
   FLUID_STACK: "fluid-board"
   FLUID_PLACEMENT: "replicated"
   FLUID_HEALTH_CONTAINER: "fluid-board"
-  FLUID_DESCRIPTION: "Fluid P2P Board UI (fluid.kpihx-labs.com)"
+  FLUID_DESCRIPTION: "Fluid P2P Control Plane UI (fluid.kpihx-labs.com)"
   COMPOSE_PROJECT: "fluid-board"
   COMPOSE_FILE: "docker-compose.yml"
+
+deploy:
+  before_script:
+    - |
+      set -euo pipefail
+      umask 077
+      : > .env
+      printf 'FLUID_BOARD_ADMIN_USER=%s\n' "${FLUID_BOARD_ADMIN_USER:-admin}" >> .env
+      printf 'FLUID_BOARD_ADMIN_PASSWORD=%s\n' "${FLUID_BOARD_ADMIN_PASSWORD:-}" >> .env
+      printf 'FLUID_BOARD_SESSION_SECRET=%s\n' "${FLUID_BOARD_SESSION_SECRET:-}" >> .env
+      if [ -n "${FLUID_BOARD_VIEWER_USER:-}" ]; then
+        printf 'FLUID_BOARD_VIEWER_USER=%s\n' "${FLUID_BOARD_VIEWER_USER}" >> .env
+        printf 'FLUID_BOARD_VIEWER_PASSWORD=%s\n' "${FLUID_BOARD_VIEWER_PASSWORD:-}" >> .env
+      fi
+      if [ -n "${FLUID_DEPLOY_TOKEN:-}" ]; then
+        printf 'FLUID_DEPLOY_TOKEN=%s\n' "${FLUID_DEPLOY_TOKEN}" >> .env
+      elif [ -f "${HOME}/.config/fluid/.env" ]; then
+        grep -E '^FLUID_DEPLOY_TOKEN=' "${HOME}/.config/fluid/.env" >> .env || true
+      fi

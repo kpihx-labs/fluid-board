@@ -1,154 +1,21 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8" />
-  <title>Fluid Board — Multi-Infra Control &amp; Telemetry</title>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <link rel="icon" type="image/png" href="fluid_logo.png" />
-  <link rel="apple-touch-icon" href="fluid_logo.png" />
-  <link rel="stylesheet" href="styles.css" />
+  <title>Fluid · Control Plane</title>
+  <link rel="icon" type="image/png" href="/fluid_logo.png" />
+  <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="wrap">
-    <header class="topbar">
-      <div class="brand">
-        <img src="fluid_logo.png" alt="Fluid" style="width:36px;height:36px;object-fit:contain;flex-shrink:0;" />
-        <div class="brand-dot" id="brand-dot"></div>
-        <div>
-          <h1>Fluid Board</h1>
-          <div class="sub" id="node-subtitle">Connecting to Fluid peer API...</div>
-        </div>
-      </div>
-      <div class="controls">
-        <span class="pill" id="health-pill">...</span>
-        <span class="pill" id="auto-pill">auto: ...</span>
-        <select id="interval-select" aria-label="Auto refresh interval">
-          <option value="5000">Refresh: 5s</option>
-          <option value="10000" selected>Refresh: 10s</option>
-          <option value="30000">Refresh: 30s</option>
-          <option value="0">Paused</option>
-        </select>
-        <button id="refresh-btn" type="button">Refresh now</button>
-      </div>
-    </header>
-
-    <div class="err-box" id="err-box"></div>
-
-    <section class="kpis">
-      <div class="kpi">
-        <div class="kpi-label">Fleet Nodes Online</div>
-        <div class="kpi-val" id="kpi-nodes">—</div>
-        <div class="kpi-sub" id="kpi-nodes-sub">Tailscale mesh</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Running Containers</div>
-        <div class="kpi-val" id="kpi-containers">—</div>
-        <div class="kpi-sub" id="kpi-containers-sub">Across reachable infras</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Active Leases</div>
-        <div class="kpi-val" id="kpi-leases">—</div>
-        <div class="kpi-sub" id="kpi-leases-sub">Fluid P2P placement</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Active Alerts</div>
-        <div class="kpi-val" id="kpi-alerts">—</div>
-        <div class="kpi-sub" id="kpi-alerts-sub">CPU · RAM · Disk · Health</div>
-      </div>
-    </section>
-
-    <nav class="tabs" role="tablist">
-      <button class="tab active" data-tab="infras" type="button">Infras &amp; Resources</button>
-      <button class="tab" data-tab="containers" type="button">Containers</button>
-      <button class="tab" data-tab="leases" type="button">Stacks &amp; Sync</button>
-      <button class="tab" data-tab="alerts" type="button">Alerts &amp; Cluster</button>
-    </nav>
-
-    <section class="tab-panel active" id="tab-infras">
-      <div class="nodes-grid" id="nodes-grid"></div>
-    </section>
-
-    <section class="tab-panel" id="tab-containers">
-      <div class="filter-bar">
-        <input id="container-search" type="search" placeholder="Filter by container name, image, or status..." />
-        <select id="container-node-filter"><option value="all">All nodes</option></select>
-        <select id="container-state-filter">
-          <option value="all">All states</option>
-          <option value="running">Running</option>
-          <option value="exited">Exited / Stopped</option>
-          <option value="unhealthy">Unhealthy</option>
-        </select>
-      </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Infra</th>
-            <th>Container</th>
-            <th>Image</th>
-            <th>State</th>
-            <th>Health</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody id="containers-body">
-          <tr><td colspan="6" class="mono">Loading...</td></tr>
-        </tbody>
-      </table>
-    </section>
-
-    <section class="tab-panel" id="tab-leases">
-      <h2 class="sec-title">Active Fluid Leases</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Stack</th>
-            <th>Holder</th>
-            <th>Status</th>
-            <th>Epoch</th>
-            <th>Last Heartbeat</th>
-          </tr>
-        </thead>
-        <tbody id="leases-body">
-          <tr><td colspan="5" class="mono">Loading...</td></tr>
-        </tbody>
-      </table>
-
-      <h2 class="sec-title">Continuous Replication (Syncthing)</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Stack</th>
-            <th>Folder ID</th>
-            <th>Holder</th>
-            <th>Successors</th>
-            <th>State</th>
-          </tr>
-        </thead>
-        <tbody id="sync-body">
-          <tr><td colspan="5" class="mono">Loading...</td></tr>
-        </tbody>
-      </table>
-    </section>
-
-    <section class="tab-panel" id="tab-alerts">
-      <h2 class="sec-title">Fleet Alerts</h2>
-      <div class="alert-list" id="alerts-list"></div>
-
-      <h2 class="sec-title">Cluster Control Plane</h2>
-      <table>
-        <thead>
-          <tr><th>Parameter</th><th>Value</th></tr>
-        </thead>
-        <tbody id="config-body"></tbody>
-      </table>
-    </section>
-
-    <footer>
-      <span id="last-updated">Last updated: —</span>
-      <span>Fluid Board · Multi-Infra Telemetry &amp; Placement (read-only)</span>
-    </footer>
+  <div id="app">
+    <div class="boot-screen">
+      <img src="/fluid_logo.png" alt="Fluid" class="boot-logo" />
+      <div class="boot-label"><span class="pi-spin">π</span> Initializing Fluid Control Plane…</div>
+    </div>
   </div>
-
-  <script src="app.js"></script>
+  <div id="modal-root"></div>
+  <div id="toast-root" aria-live="polite"></div>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>
