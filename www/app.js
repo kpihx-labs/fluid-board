@@ -482,6 +482,7 @@ function renderOverview() {
 
   const infraRows = state.infras.map((n) => {
     const m = n.metrics || {};
+    const cpu = m.cpu || {};
     const mem = m.memory || {};
     const disk = m.disk || {};
     const usedPct = mem.total_mb ? Math.min(100, (mem.used_mb / mem.total_mb) * 100) : 0;
@@ -490,7 +491,7 @@ function renderOverview() {
       <tr>
         <td class="mono"><b>${esc(n.name)}</b> ${n.self ? '<span class="faint">(local)</span>' : ""}</td>
         <td>${n.reachable ? '<span class="st st-ok">● online</span>' : '<span class="st st-err">✕ offline</span>'}</td>
-        <td class="mono">${n.reachable ? `${m.cpu_pct ?? 0}% <span class="muted">(${m.cpu_cores || "?"}c)</span>` : "-"}</td>
+        <td class="mono">${n.reachable ? `${(cpu.usage_pct ?? 0).toFixed(1)}% <span class="muted">(${cpu.cores || "?"}c)</span>` : "-"}</td>
         <td>
           ${n.reachable ? `
             <div class="bar-track" title="Used ${fmtGiB(mem.used_mb)} + Cache ${fmtGiB(mem.cache_mb)} / Total ${fmtGiB(mem.total_mb)}">
@@ -596,6 +597,7 @@ function renderOverview() {
 function renderInfras() {
   const cards = state.infras.map((n) => {
     const m = n.metrics || {};
+    const cpu = m.cpu || {};
     const mem = m.memory || {};
     const disk = m.disk || {};
     return `
@@ -612,8 +614,8 @@ function renderInfras() {
             <div class="kpi-grid" style="margin-bottom:0;">
               <div class="kpi">
                 <div class="kpi-label">CPU / Load</div>
-                <div class="kpi-value" style="font-size:16px;">${m.cpu_pct ?? 0}%</div>
-                <div class="kpi-sub">load ${(m.load_avg || []).join(" / ")} · ${m.cpu_cores || "?"}c</div>
+                <div class="kpi-value" style="font-size:16px;">${(m.cpu?.usage_pct ?? 0).toFixed(1)}%</div>
+                <div class="kpi-sub">load ${(m.cpu?.load_avg || []).join(" / ")} · ${m.cpu?.cores || "?"}c</div>
               </div>
               <div class="kpi">
                 <div class="kpi-label">RAM Used / Cache</div>
