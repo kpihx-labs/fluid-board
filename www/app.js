@@ -132,7 +132,7 @@ function renderNodes(nodes) {
 
         <div class="gauges">
           ${renderGauge("CPU", m.cpu.usage_pct, `${m.cpu.cores} cores`, 80, 95)}
-          ${renderGauge("Memory", m.memory.usage_pct, `${(m.memory.used_mb / 1024).toFixed(1)} / ${(m.memory.total_mb / 1024).toFixed(1)} GB`, 80, 92)}
+          ${renderGauge("Memory", m.memory.usage_pct, `${(m.memory.used_mb / 1024).toFixed(1)} / ${(m.memory.total_mb / 1024).toFixed(1)} GB (${(m.memory.available_mb / 1024).toFixed(1)} GB avail)`, 80, 92)}
           ${renderGauge("Disk (/)", m.disk.usage_pct, `${m.disk.used_gb} / ${m.disk.total_gb} GB`, 80, 90)}
         </div>
 
