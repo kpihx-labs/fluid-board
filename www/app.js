@@ -23,6 +23,8 @@ const state = {
   configFile: "fluid.jsonc",
   configContent: "",
   notifyStatus: { configured: false },
+  notifyEvents: [],
+  lastNotifyEventId: null,
   audit: [],
   lastRefresh: null,
   refreshTimer: null,
@@ -69,6 +71,37 @@ function toast(msg, kind = "info") {
   el.textContent = msg;
   $toast().appendChild(el);
   setTimeout(() => el.remove(), 4200);
+}
+
+const NOTIFY_EMOJI = {
+  OK: "✅", SUCCESS: "✅", ERROR: "❌", ERR: "❌", WARN: "⚠️", WARNING: "⚠️",
+  LOCK: "🔒", CLEAN: "🧹", PURGE: "🧹", INFO: "ℹ️",
+};
+
+// Mirror the notifier.sh / Telegram feed in the UI. Success events are already
+// throttled server-side; here we additionally dedupe by id and cap bursts.
+async function pollNotifyFeed() {
+  if (!state.settings.notifications_enabled || !state.auth?.authenticated) return;
+  const r = await apiFetch("/api/v1/notify/feed?limit=10");
+  if (!r.ok) return;
+  const events = r.data.events || [];
+  state.notifyEvents = events;
+  if (!events.length) return;
+  const newestId = events[0]?.id || null;
+  if (state.lastNotifyEventId === null) {
+    state.lastNotifyEventId = newestId; // no toast storm on first load
+    return;
+  }
+  const fresh = events.filter((e) => e?.id && e.status === "sent" && e.id !== state.lastNotifyEventId);
+  state.lastNotifyEventId = newestId;
+  if (!fresh.length) return;
+  for (const e of fresh.slice(0, 2).reverse()) {
+    const lvl = String(e.level || "INFO").toUpperCase();
+    const icon = NOTIFY_EMOJI[lvl] || "🤖";
+    const kind = lvl === "ERR" || lvl === "ERROR" ? "err" : lvl === "WARN" ? "warn" : "info";
+    const body = e.body ? ` — ${String(e.body).slice(0, 140)}` : "";
+    toast(`${icon} ${e.title}${body}`, kind);
+  }
 }
 
 function resolveTheme(mode) {
@@ -385,6 +418,7 @@ async function refreshData() {
     }
     state.lastRefresh = new Date().toLocaleTimeString();
     state.error = "";
+    await pollNotifyFeed();
   } catch (err) {
     state.error = String(err.message || err);
   }
@@ -973,6 +1007,12 @@ function renderSettings() {
             <input type="text" id="tg-msg" value="Test notification from Fluid Board" />
           </div>
           <button class="btn btn-primary" id="tg-test">Send Test Notification →</button>
+          <div class="field" style="margin-top:14px">
+            <label>Recent events (UI + Telegram)</label>
+            <div class="mono muted" style="max-height:150px;overflow:auto">
+              ${(state.notifyEvents || []).map((e) => `${esc(NOTIFY_EMOJI[String(e.level || "INFO").toUpperCase()] || "🤖")} ${esc(e.ts || "")} ${esc(e.level || "")} ${esc(e.title || "")} <small>(${esc(e.status || "")})</small>`).join("<br/>") || "No events yet"}
+            </div>
+          </div>
         </div>
       </div>
     </div>

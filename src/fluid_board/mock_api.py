@@ -181,6 +181,8 @@ class MockFluidBackend:
             return 200, {"identity": "node-alpha", "contracts": [{"name": "fluid-board", "carriers": ["node-alpha", "node-beta"], "placement": "replicated"}]}
         if sub == "/notify/status":
             return 200, {"identity": "node-alpha", "configured": False, "token_present": False, "chat_id_present": False, "chat_id_hint": ""}
+        if sub == "/notify/feed":
+            return 200, {"identity": "node-alpha", "events": []}
         if sub == "/jobs":
             return 200, {"identity": "node-alpha", "jobs": list(reversed(self.jobs))}
         if sub.startswith("/jobs/"):
