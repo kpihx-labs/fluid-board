@@ -511,7 +511,7 @@ function buildAsciiTopology() {
 
 function renderOverview() {
   const upNodes = state.infras.filter((n) => n.reachable).length;
-  const totalRunning = state.infras.reduce((a, n) => a + (n.metrics?.docker?.running || 0), 0);
+  const totalRunning = state.infras.reduce((a, n) => a + (n.metrics?.containers?.running ?? n.metrics?.docker?.running ?? 0), 0);
   const runningJobs = state.jobs.filter((j) => j.status === "running" || j.status === "queued").length;
 
   const infraRows = state.infras.map((n) => {
@@ -538,7 +538,7 @@ function renderOverview() {
           ` : "-"}
         </td>
         <td class="mono">${n.reachable ? `${disk.used_gb ?? 0}/${disk.total_gb ?? 0} GB (${disk.usage_pct ?? 0}%)` : "-"}</td>
-        <td class="mono">${n.reachable ? `${m.docker?.running ?? 0}/${m.docker?.total ?? 0}` : "-"}</td>
+        <td class="mono">${n.reachable ? `${m.containers?.running ?? m.docker?.running ?? 0}/${m.containers?.total ?? m.docker?.total ?? 0}` : "-"}</td>
       </tr>
     `;
   }).join("");
@@ -664,7 +664,7 @@ function renderInfras() {
               <div class="kpi">
                 <div class="kpi-label">Uptime</div>
                 <div class="kpi-value" style="font-size:16px;">${fmtUptime(m.uptime_sec)}</div>
-                <div class="kpi-sub">${m.docker?.running ?? 0}/${m.docker?.total ?? 0} containers</div>
+                <div class="kpi-sub">${m.containers?.running ?? m.docker?.running ?? 0}/${m.containers?.total ?? m.docker?.total ?? 0} containers</div>
               </div>
             </div>
           ` : `<div class="alert alert-err">${esc(n.error || "Peer unreachable")}</div>`}
