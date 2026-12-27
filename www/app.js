@@ -490,16 +490,25 @@ function renderLogin() {
   };
 }
 
+function isClientNode(n) {
+  return n && (n.peer === false || n.role === "client");
+}
+
 function buildAsciiTopology() {
   const lines = ["  [π FLUID MESH TOPOLOGY]"];
   state.infras.forEach((n, idx) => {
     const branch = idx === state.infras.length - 1 ? "└──" : "├──";
-    const status = n.reachable ? "● UP  " : "✕ DOWN";
+    const client = isClientNode(n);
+    const status = client ? "◎ CLNT" : n.reachable ? "● UP  " : "✕ DOWN";
     const ip = (n.tailscale_ips || [])[0] || "-";
     const held = state.stacks.filter((s) => s.holder === n.name).map((s) => s.name);
     const m = n.metrics || {};
     const mem = m.memory || {};
-    const ram = n.reachable ? `RAM ${fmtGiB(mem.used_mb)}/${fmtGiB(mem.total_mb)} (+${fmtGiB(mem.cache_mb)} cache)` : "unreachable";
+    const ram = client
+      ? `client (${n.os || "mobile"}, no Docker)`
+      : n.reachable
+        ? `RAM ${fmtGiB(mem.used_mb)}/${fmtGiB(mem.total_mb)} (+${fmtGiB(mem.cache_mb)} cache)`
+        : "unreachable";
     lines.push(`  ${branch} ${status} ${n.name.padEnd(18)} ${ip.padEnd(15)} ${ram}`);
     if (held.length) {
       const pad = idx === state.infras.length - 1 ? "      " : "  │   ";
@@ -510,22 +519,30 @@ function buildAsciiTopology() {
 }
 
 function renderOverview() {
-  const upNodes = state.infras.filter((n) => n.reachable).length;
+  const peerNodes = state.infras.filter((n) => !isClientNode(n));
+  const clientCount = state.infras.length - peerNodes.length;
+  const upNodes = peerNodes.filter((n) => n.reachable).length;
   const totalRunning = state.infras.reduce((a, n) => a + (n.metrics?.containers?.running ?? n.metrics?.docker?.running ?? 0), 0);
   const runningJobs = state.jobs.filter((j) => j.status === "running" || j.status === "queued").length;
 
   const infraRows = state.infras.map((n) => {
+    const client = isClientNode(n);
     const m = n.metrics || {};
     const cpu = m.cpu || {};
     const mem = m.memory || {};
     const disk = m.disk || {};
     const usedPct = mem.total_mb ? Math.min(100, (mem.used_mb / mem.total_mb) * 100) : 0;
     const cachePct = mem.total_mb ? Math.min(100 - usedPct, (mem.cache_mb / mem.total_mb) * 100) : 0;
+    const statusBadge = client
+      ? '<span class="st" style="color:var(--accent)">◎ client</span>'
+      : n.reachable
+        ? '<span class="st st-ok">● online</span>'
+        : '<span class="st st-err">✕ offline</span>';
     return `
       <tr>
         <td class="mono"><b>${esc(n.name)}</b> ${n.self ? '<span class="faint">(local)</span>' : ""}</td>
-        <td>${n.reachable ? '<span class="st st-ok">● online</span>' : '<span class="st st-err">✕ offline</span>'}</td>
-        <td class="mono">${n.reachable ? `${(cpu.usage_pct ?? 0).toFixed(1)}% <span class="muted">(${cpu.cores || "?"}c)</span>` : "-"}</td>
+        <td>${statusBadge}</td>
+        <td class="mono">${n.reachable ? `${(cpu.usage_pct ?? 0).toFixed(1)}% <span class="muted">(${cpu.cores || "?"}c)</span>` : client ? `<span class="muted">${esc(n.os || "client")}</span>` : "-"}</td>
         <td>
           ${n.reachable ? `
             <div class="bar-track" title="Used ${fmtGiB(mem.used_mb)} + Cache ${fmtGiB(mem.cache_mb)} / Total ${fmtGiB(mem.total_mb)}">
@@ -535,7 +552,7 @@ function renderOverview() {
             <div class="mono" style="font-size:11px;margin-top:2px;">
               Used <b>${fmtGiB(mem.used_mb)}</b> + Cache ${fmtGiB(mem.cache_mb)} · Avail ${fmtGiB(mem.available_mb)} / ${fmtGiB(mem.total_mb)}
             </div>
-          ` : "-"}
+          ` : client ? `<span class="muted">${esc(n.note || "Remote CLI client (no Docker)")}</span>` : "-"}
         </td>
         <td class="mono">${n.reachable ? `${disk.used_gb ?? 0}/${disk.total_gb ?? 0} GB (${disk.usage_pct ?? 0}%)` : "-"}</td>
         <td class="mono">${n.reachable ? `${m.containers?.running ?? m.docker?.running ?? 0}/${m.containers?.total ?? m.docker?.total ?? 0}` : "-"}</td>
@@ -568,9 +585,9 @@ function renderOverview() {
 
     <div class="kpi-grid">
       <div class="kpi">
-        <div class="kpi-label">Infras Online</div>
-        <div class="kpi-value">${upNodes} / ${state.infras.length}</div>
-        <div class="kpi-sub">Tailscale P2P mesh</div>
+        <div class="kpi-label">Peers Online</div>
+        <div class="kpi-value">${upNodes} / ${peerNodes.length}</div>
+        <div class="kpi-sub">Tailscale P2P mesh${clientCount ? ` · ${clientCount} client${clientCount > 1 ? "s" : ""}` : ""}</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">Managed Stacks</div>
@@ -630,15 +647,21 @@ function renderOverview() {
 
 function renderInfras() {
   const cards = state.infras.map((n) => {
+    const client = isClientNode(n);
     const m = n.metrics || {};
     const cpu = m.cpu || {};
     const mem = m.memory || {};
     const disk = m.disk || {};
+    const badge = client
+      ? '<span class="st" style="color:var(--accent)">◎ client</span>'
+      : n.reachable
+        ? '<span class="st st-ok">● reachable</span>'
+        : '<span class="st st-err">✕ unreachable</span>';
     return `
       <div class="panel">
         <div class="panel-head">
-          <span class="panel-title">${esc(n.name)} ${n.self ? "· LOCAL" : ""}</span>
-          <span>${n.reachable ? '<span class="st st-ok">● reachable</span>' : '<span class="st st-err">✕ unreachable</span>'}</span>
+          <span class="panel-title">${esc(n.name)} ${n.self ? "· LOCAL" : client ? "· CLIENT" : ""}</span>
+          <span>${badge}</span>
         </div>
         <div class="panel-body">
           <div class="mono" style="font-size:11.5px;margin-bottom:8px;">
@@ -667,7 +690,9 @@ function renderInfras() {
                 <div class="kpi-sub">${m.containers?.running ?? m.docker?.running ?? 0}/${m.containers?.total ?? m.docker?.total ?? 0} containers</div>
               </div>
             </div>
-          ` : `<div class="alert alert-err">${esc(n.error || "Peer unreachable")}</div>`}
+          ` : client
+            ? `<div class="muted" style="font-size:12.5px;">${esc(n.note || "Remote CLI client — no Docker stacks hosted on this device.")}</div>`
+            : `<div class="alert alert-err">${esc(n.error || "Peer unreachable")}</div>`}
         </div>
       </div>
     `;
@@ -1091,7 +1116,7 @@ function render() {
 
   const infraOpts = [
     `<option value="">Local (${esc(state.identity || "self")})</option>`,
-    ...state.infras.filter((n) => !n.self).map((n) => `<option value="${esc(n.name)}" ${state.targetInfra === n.name ? "selected" : ""}>${esc(n.name)}</option>`),
+    ...state.infras.filter((n) => !n.self && !isClientNode(n)).map((n) => `<option value="${esc(n.name)}" ${state.targetInfra === n.name ? "selected" : ""}>${esc(n.name)}</option>`),
   ].join("");
 
   $app().innerHTML = `
