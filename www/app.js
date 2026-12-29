@@ -472,8 +472,7 @@ function renderLogin() {
         <div class="login-head">
           <div class="login-mark">${LOGO_SVG}</div>
           <div>
-            <div class="login-title">Fluid Control Plane</div>
-            <div class="login-sub">P2P meta-placement · authenticated session</div>
+            <div class="login-title">Fluid</div>
           </div>
         </div>
         <div id="login-err"></div>
@@ -489,7 +488,7 @@ function renderLogin() {
           Sign in →
         </button>
         <div class="login-foot">
-          <span>π · sovereign mesh</span>
+          <span>π</span>
           ${themeToggleHtml("login-theme")}
         </div>
       </form>
@@ -596,8 +595,7 @@ function renderOverview() {
   return `
     <div class="page-head">
       <div>
-        <h1 class="page-title">Fleet Overview</h1>
-        <div class="page-sub">Unified control plane · identity=${esc(state.identity)} · refreshed ${esc(state.lastRefresh || "-")}</div>
+        <h1 class="page-title">Overview</h1>
       </div>
       <div class="btn-row">
         <button class="btn" id="ov-watch">↻ Watch Sweep</button>
@@ -636,8 +634,7 @@ function renderOverview() {
 
     <div class="panel">
       <div class="panel-head">
-        <span class="panel-title">Sentinel Fleet Telemetry (RAM: Used + Cache vs Available)</span>
-        <span class="mono muted" style="font-size:11px;">cyan = used · grey = Linux page cache</span>
+        <span class="panel-title">Fleet Telemetry</span>
       </div>
       <div class="panel-body flush table-wrap">
         <table>
@@ -744,8 +741,7 @@ function renderInfras() {
   return `
     <div class="page-head">
       <div>
-        <h1 class="page-title">Infras &amp; Containers (Sentinel)</h1>
-        <div class="page-sub">Target infra for container control: <b>${esc(state.targetInfra || state.identity)}</b></div>
+        <h1 class="page-title">Infras &amp; Containers</h1>
       </div>
     </div>
     ${cards}
@@ -788,8 +784,7 @@ function renderStacks() {
   return `
     <div class="page-head">
       <div>
-        <h1 class="page-title">Stacks &amp; Placement</h1>
-        <div class="page-sub">Full lifecycle control · target=${esc(state.targetInfra || state.identity)}</div>
+        <h1 class="page-title">Stacks</h1>
       </div>
       <div class="btn-row">
         <button class="btn" id="st-place-all">Place All</button>
@@ -823,8 +818,7 @@ function renderOpsConsole() {
   return `
     <div class="page-head">
       <div>
-        <h1 class="page-title">Operations Console (100% CLI Parity)</h1>
-        <div class="page-sub">Auto-generated from <code>GET /api/v1/ops</code> · single source of truth with <code>fluid</code> CLI</div>
+        <h1 class="page-title">Operations</h1>
       </div>
     </div>
     <div class="panel">
@@ -871,8 +865,7 @@ function renderJobs() {
   return `
     <div class="page-head">
       <div>
-        <h1 class="page-title">Jobs &amp; Live SSE Stream</h1>
-        <div class="page-sub">Asynchronous execution logs streamed in real time from Fluid daemon</div>
+        <h1 class="page-title">Jobs</h1>
       </div>
     </div>
     <div class="grid-2">
@@ -887,7 +880,7 @@ function renderJobs() {
       </div>
       <div class="panel">
         <div class="panel-head">
-          <span class="panel-title">Live Stream · ${esc(state.activeJobId || "select a job")}</span>
+          <span class="panel-title">Live · ${esc(state.activeJobId || "-")}</span>
         </div>
         <div class="panel-body">
           <div class="term" id="job-sse-term">${logsHtml || '<span class="muted">Select a job on the left to stream logs.</span>'}</div>
@@ -918,8 +911,7 @@ function renderReplication() {
   return `
     <div class="page-head">
       <div>
-        <h1 class="page-title">Replication &amp; Backups</h1>
-        <div class="page-sub">Syncthing continuous sync · Snapshot rsync · GPG encrypted backups</div>
+        <h1 class="page-title">Replication</h1>
       </div>
       <div class="btn-row">
         <button class="btn" id="rep-apply">Apply Syncthing</button>
@@ -928,7 +920,7 @@ function renderReplication() {
     </div>
     <div class="grid-2">
       <div class="panel">
-        <div class="panel-head"><span class="panel-title">Continuous Replication (Syncthing)</span></div>
+        <div class="panel-head"><span class="panel-title">Replication</span></div>
         <div class="panel-body flush table-wrap">
           <table>
             <thead><tr><th>Stack</th><th>Mode</th><th>State</th><th>Synced</th></tr></thead>
@@ -938,7 +930,7 @@ function renderReplication() {
       </div>
       <div class="panel">
         <div class="panel-head">
-          <span class="panel-title">Encrypted Backups (${(state.backups.files || []).length})</span>
+          <span class="panel-title">Backups (${(state.backups.files || []).length})</span>
           <span class="mono muted" style="font-size:11px;">GPG=${state.backups.gpg_enabled ? "ON" : "OFF"} · rclone=${state.backups.rclone_enabled ? "ON" : "OFF"}</span>
         </div>
         <div class="panel-body flush table-wrap">
@@ -965,8 +957,7 @@ function renderCI() {
   return `
     <div class="page-head">
       <div>
-        <h1 class="page-title">External CI Stacks</h1>
-        <div class="page-sub">Registered from <code>external-stacks.jsonc</code></div>
+        <h1 class="page-title">CI</h1>
       </div>
       <div class="btn-row">
         <button class="btn" id="ci-val">Validate CI Contracts</button>
@@ -990,7 +981,6 @@ function renderConfig() {
     <div class="page-head">
       <div>
         <h1 class="page-title">Configuration</h1>
-        <div class="page-sub">Read-only non-secret manifests (secrets stay in .env zero-touch)</div>
       </div>
       <div class="btn-row">
         <select class="inline-select" id="cfg-select">
@@ -1012,13 +1002,12 @@ function renderSettings() {
   return `
     <div class="page-head">
       <div>
-        <h1 class="page-title">Settings &amp; Notifications</h1>
-        <div class="page-sub">Persistent UI preferences &amp; centralized Fluid Telegram notifier</div>
+        <h1 class="page-title">Settings</h1>
       </div>
     </div>
     <div class="grid-2">
       <div class="panel">
-        <div class="panel-head"><span class="panel-title">Appearance &amp; Polling</span></div>
+        <div class="panel-head"><span class="panel-title">Appearance</span></div>
         <div class="panel-body">
           <div class="field">
             <label>Theme</label>
@@ -1043,7 +1032,7 @@ function renderSettings() {
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><span class="panel-title">Centralized Telegram Notifier</span></div>
+        <div class="panel-head"><span class="panel-title">Notifier</span></div>
         <div class="panel-body">
           <div class="alert ${ns.configured ? "" : "alert-warn"}">
             Status: <b>${ns.configured ? "● CONFIGURED" : "○ NOT CONFIGURED"}</b><br/>
@@ -1082,8 +1071,7 @@ function renderAudit() {
   return `
     <div class="page-head">
       <div>
-        <h1 class="page-title">Audit Log</h1>
-        <div class="page-sub">Append-only record of all logins and mutating control-plane actions</div>
+        <h1 class="page-title">Audit</h1>
       </div>
     </div>
     <div class="panel">
@@ -1108,17 +1096,16 @@ function render() {
     { id: "overview", label: "Overview", section: "Fleet" },
     { id: "infras", label: "Infras & Containers", count: state.infras.length },
     { id: "stacks", label: "Stacks & Placement", count: state.stacks.length },
-    { id: "ops", label: "Operations Console", section: "Control" },
-    { id: "jobs", label: "Jobs & SSE Logs", count: state.jobs.length },
-    { id: "replication", label: "Replication & Backups" },
-    { id: "ci", label: "External CI Stacks" },
-    { id: "config", label: "Config Manifests", section: "System" },
-    { id: "settings", label: "Settings & Telegram" },
-    { id: "audit", label: "Audit Log" },
+    { id: "ops", label: "Operations" },
+    { id: "jobs", label: "Jobs", count: state.jobs.length },
+    { id: "replication", label: "Replication" },
+    { id: "ci", label: "CI" },
+    { id: "config", label: "Config" },
+    { id: "settings", label: "Settings" },
+    { id: "audit", label: "Audit" },
   ];
 
   const navHtml = navItems.map((it) => `
-    ${it.section ? `<div class="nav-section">${esc(it.section)}</div>` : ""}
     <button class="nav-item ${state.view === it.id ? "active" : ""}" data-nav="${it.id}">
       <span>${esc(it.label)}</span>
       ${it.count != null ? `<span class="nav-count">${it.count}</span>` : ""}
@@ -1148,7 +1135,7 @@ function render() {
         <div class="brand">
           <span class="brand-mark">${LOGO_SVG}</span>
           <span class="brand-name">Fluid</span>
-          <span class="brand-tag">${state.auth.mock ? "MOCK" : "P2P"}</span>
+          ${state.auth.mock ? `<span class="brand-tag">MOCK</span>` : ""}
         </div>
         <div class="topbar-controls">
           <span class="mono muted" style="font-size:11px;">Target:</span>
@@ -1166,10 +1153,6 @@ function render() {
       </header>
       <aside class="sidebar">
         <div>${navHtml}</div>
-        <div class="sidebar-foot">
-          π control plane<br/>
-          <span class="faint">CLI ⇄ /api/v1 ⇄ UI</span>
-        </div>
       </aside>
       <main class="main">
         ${state.error ? `<div class="alert alert-err">${esc(state.error)}</div>` : ""}
@@ -1375,6 +1358,10 @@ async function boot() {
     state.auth = null;
     renderLogin();
   }
+}
+
+if (document.getElementById("pi-canvas")) {
+  import("/pi-field.js").then(({ initPiField }) => initPiField(document.getElementById("pi-canvas"))).catch(() => {});
 }
 
 boot();
