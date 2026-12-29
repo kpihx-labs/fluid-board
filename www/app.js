@@ -1,10 +1,17 @@
-/* Fluid Control Plane UI — Zero-dependency ES Module SPA
+/* Fluid Control Plane UI - Zero-dependency ES Module SPA
  * Full CLI parity via /api/v1/ops + Sentinel multi-infra telemetry + Live SSE Jobs + Audit + Settings.
  */
 
+const LOGO_SVG = `<svg viewBox="0 0 64 64" fill="none" aria-hidden="true">
+  <path d="M32 7C23 19 14.5 29.5 14.5 39.5c0 9.4 7.4 16.5 16.8 16.5 7.4 0 13.2-5 13.2-12 0-4.2-2.2-8.2-6-12.5" stroke="var(--logo-ink, currentColor)" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M33.5 57C43 56.5 49.5 49 49.5 39.5c0-9.2-7.5-18.8-14.5-26.5-5.5 7-11 14.8-11 23 0 5 3.4 8.5 7.5 8.5" stroke="var(--logo-accent, #d4a15e)" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+const ICON_SUN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>`;
+const ICON_MOON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a6.6 6.6 0 0 0 10.7 10.7Z"/></svg>`;
+
 const state = {
   auth: null, // { authenticated, user, role, csrf, mock }
-  settings: { theme: "system", density: "compact", refresh_sec: 5, notifications_enabled: true },
+  settings: { theme: "dark", density: "compact", refresh_sec: 5, notifications_enabled: true },
   view: "overview",
   targetInfra: "", // "" = local daemon
   infras: [],
@@ -99,19 +106,37 @@ async function pollNotifyFeed() {
     const lvl = String(e.level || "INFO").toUpperCase();
     const icon = NOTIFY_EMOJI[lvl] || "🤖";
     const kind = lvl === "ERR" || lvl === "ERROR" ? "err" : lvl === "WARN" ? "warn" : "info";
-    const body = e.body ? ` — ${String(e.body).slice(0, 140)}` : "";
+    const body = e.body ? ` - ${String(e.body).slice(0, 140)}` : "";
     toast(`${icon} ${e.title}${body}`, kind);
   }
 }
 
 function resolveTheme(mode) {
   if (mode === "light" || mode === "dark") return mode;
-  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  try {
+    const saved = localStorage.getItem("fluid-theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch (_) {}
+  return "dark";
+}
+
+function themeToggleHtml(id) {
+  const next = resolveTheme(state.settings.theme) === "dark" ? "light" : "dark";
+  const label = next === "light" ? "Switch to light theme" : "Switch to dark theme";
+  return `<button type="button" id="${id}" class="k-icon-btn" aria-label="${label}" title="${label}">${next === "light" ? ICON_SUN : ICON_MOON}</button>`;
+}
+
+function cycleTheme() {
+  const next = resolveTheme(state.settings.theme) === "dark" ? "light" : "dark";
+  state.settings.theme = next;
+  applyAppearance();
+  return next;
 }
 
 function applyAppearance() {
   const theme = resolveTheme(state.settings.theme);
   document.documentElement.setAttribute("data-theme", theme);
+  try { localStorage.setItem("fluid-theme", theme); } catch (_) {}
   document.body.classList.toggle("density-normal", state.settings.density === "normal");
 }
 
@@ -445,7 +470,7 @@ function renderLogin() {
     <div class="login-wrap">
       <form class="login-panel" id="login-form">
         <div class="login-head">
-          <img src="/fluid_logo.png" alt="Fluid" />
+          <div class="login-mark">${LOGO_SVG}</div>
           <div>
             <div class="login-title">Fluid Control Plane</div>
             <div class="login-sub">P2P meta-placement · authenticated session</div>
@@ -465,15 +490,13 @@ function renderLogin() {
         </button>
         <div class="login-foot">
           <span>π · sovereign mesh</span>
-          <button type="button" class="btn btn-xs" id="login-theme">Theme: ${esc(state.settings.theme)}</button>
+          ${themeToggleHtml("login-theme")}
         </div>
       </form>
     </div>
   `;
   document.getElementById("login-theme").onclick = () => {
-    const order = ["light", "dark", "system"];
-    state.settings.theme = order[(order.indexOf(state.settings.theme) + 1) % order.length];
-    applyAppearance();
+    cycleTheme();
     renderLogin();
   };
   document.getElementById("login-form").onsubmit = async (e) => {
@@ -691,7 +714,7 @@ function renderInfras() {
               </div>
             </div>
           ` : client
-            ? `<div class="muted" style="font-size:12.5px;">${esc(n.note || "Remote CLI client — no Docker stacks hosted on this device.")}</div>`
+            ? `<div class="muted" style="font-size:12.5px;">${esc(n.note || "Remote CLI client - no Docker stacks hosted on this device.")}</div>`
             : `<div class="alert alert-err">${esc(n.error || "Peer unreachable")}</div>`}
         </div>
       </div>
@@ -1000,9 +1023,9 @@ function renderSettings() {
           <div class="field">
             <label>Theme</label>
             <select id="set-theme">
-              <option value="light" ${s.theme === "light" ? "selected" : ""}>Light (KπX Cyan Mist)</option>
-              <option value="dark" ${s.theme === "dark" ? "selected" : ""}>Dark (Linux Grey)</option>
-              <option value="system" ${s.theme === "system" ? "selected" : ""}>System Default</option>
+              <option value="dark" ${s.theme === "dark" ? "selected" : ""}>Dark</option>
+              <option value="light" ${s.theme === "light" ? "selected" : ""}>Light</option>
+              <option value="system" ${s.theme === "system" ? "selected" : ""}>Default</option>
             </select>
           </div>
           <div class="field">
@@ -1123,7 +1146,7 @@ function render() {
     <div class="shell">
       <header class="topbar">
         <div class="brand">
-          <img src="/fluid_logo.png" alt="Fluid" />
+          <span class="brand-mark">${LOGO_SVG}</span>
           <span class="brand-name">Fluid</span>
           <span class="brand-tag">${state.auth.mock ? "MOCK" : "P2P"}</span>
         </div>
@@ -1136,7 +1159,7 @@ function render() {
           <button class="btn btn-xs" id="tb-refresh">↻</button>
         </div>
         <div class="topbar-right">
-          <button class="btn btn-xs" id="tb-theme">Theme: ${esc(state.settings.theme)}</button>
+          ${themeToggleHtml("tb-theme")}
           <span class="mono muted" style="font-size:11.5px;">${esc(state.auth.user)} <span class="faint">[${esc(state.auth.role)}]</span></span>
           <button class="btn btn-xs" id="tb-logout">Sign out</button>
         </div>
@@ -1184,10 +1207,7 @@ function bindEvents() {
 
   const tbTheme = document.getElementById("tb-theme");
   if (tbTheme) tbTheme.onclick = async () => {
-    const order = ["light", "dark", "system"];
-    const next = order[(order.indexOf(state.settings.theme) + 1) % order.length];
-    state.settings.theme = next;
-    applyAppearance();
+    const next = cycleTheme();
     render();
     if (isAdmin()) {
       await apiFetch("/api/settings", { method: "PUT", body: { theme: next } });
