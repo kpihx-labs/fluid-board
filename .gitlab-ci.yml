@@ -3,15 +3,11 @@ include:
     file: '/assets/ci-templates/docker-compose.yml'
 
 variables:
-  CI_RUNNER_TAG: "kpihx-pve-debian"
   FLUID_CARRIERS: "kpihx-pve-debian,kpihx-ubuntu"
   FLUID_STACK: "fluid-board"
-  FLUID_PLACEMENT: "single-writer"
-  FLUID_REPLICATION_MODE: "none"
   FLUID_HEALTH_CONTAINER: "fluid-board"
   FLUID_DESCRIPTION: "Fluid P2P Control Plane UI (fluid.kpihx-labs.com)"
   COMPOSE_PROJECT: "fluid-board"
-  COMPOSE_FILE: "docker-compose.yml"
 
 deploy:
   before_script:
