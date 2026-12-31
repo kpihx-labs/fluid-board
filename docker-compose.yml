@@ -2,7 +2,7 @@ name: fluid-board
 
 services:
   fluid-board:
-    image: ${CI_REGISTRY_IMAGE:-registry.gitlab.com/kpihx-labs/fluid-board}/board:latest
+    image: ${CI_REGISTRY_IMAGE:-fluid-board}/board:latest
     build:
       context: .
       dockerfile: Dockerfile
@@ -26,7 +26,7 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=proxy"
-      - "traefik.http.routers.fluid-board.rule=Host(`fluid.kpihx-labs.com`)"
+      - "traefik.http.routers.fluid-board.rule=Host(`fluid.${FLUID_DOMAIN:-example.com}`)"
       - "traefik.http.routers.fluid-board.entrypoints=websecure"
       - "traefik.http.routers.fluid-board.tls=true"
       - "traefik.http.routers.fluid-board.tls.certresolver=myresolver"
