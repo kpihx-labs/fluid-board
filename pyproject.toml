@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "Control plane web UI and authenticated BFF for Fluid P2P placement"
 readme = "README.md"
 requires-python = ">=3.12"
-authors = [{ name = "KpihX", email = "kapoivha@gmail.com" }]
+authors = [{ name = "KpihX", email = "user@example.com" }]
 
 [project.scripts]
 fluid-board = "fluid_board.server:main"
