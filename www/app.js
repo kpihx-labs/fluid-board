@@ -11,8 +11,9 @@ const ICON_MOON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 
 const state = {
   auth: null, // { authenticated, user, role, csrf, mock }
-  settings: { theme: "dark", density: "compact", refresh_sec: 5, notifications_enabled: true },
+  settings: { theme: "system", density: "compact", refresh_sec: 5, notifications_enabled: true },
   view: "overview",
+  sidebarOpen: false,
   targetInfra: "", // "" = local daemon
   infras: [],
   identity: "",
@@ -111,13 +112,19 @@ async function pollNotifyFeed() {
   }
 }
 
+const THEME_KEY = "pi-ui-theme";
+const COLOR_MQ = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+function readSavedTheme() {
+  try {
+    const s = localStorage.getItem(THEME_KEY);
+    return s === "light" || s === "dark" ? s : null;
+  } catch (_) { return null; }
+}
+function osTheme() { return COLOR_MQ && !COLOR_MQ.matches ? "light" : "dark"; }
 function resolveTheme(mode) {
   if (mode === "light" || mode === "dark") return mode;
-  try {
-    const saved = localStorage.getItem("fluid-theme");
-    if (saved === "light" || saved === "dark") return saved;
-  } catch (_) {}
-  return "dark";
+  return readSavedTheme() || osTheme();
 }
 
 function themeToggleHtml(id) {
@@ -133,17 +140,24 @@ const LOGIN_MOON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" 
 function cycleTheme() {
   const next = resolveTheme(state.settings.theme) === "dark" ? "light" : "dark";
   state.settings.theme = next;
-  applyAppearance();
+  applyAppearance(true);
   return next;
 }
 
-function applyAppearance() {
+function applyAppearance(persist = false) {
   const theme = resolveTheme(state.settings.theme);
   document.documentElement.setAttribute("data-theme", theme);
-  try { localStorage.setItem("fluid-theme", theme); } catch (_) {}
+  if (persist) { try { localStorage.setItem(THEME_KEY, theme); } catch (_) {} }
   document.body.classList.toggle("density-normal", state.settings.density === "normal");
   const loginBtn = document.getElementById("login-theme");
   if (loginBtn) loginBtn.innerHTML = theme === "dark" ? LOGIN_SUN : LOGIN_MOON;
+}
+if (COLOR_MQ) {
+  const onOsChange = () => {
+    if (!readSavedTheme() && (state.settings.theme === "system" || !state.settings.theme)) applyAppearance(false);
+  };
+  if (COLOR_MQ.addEventListener) COLOR_MQ.addEventListener("change", onOsChange);
+  else if (COLOR_MQ.addListener) COLOR_MQ.addListener(onOsChange);
 }
 
 function infraQuery() {
@@ -1136,6 +1150,9 @@ function render() {
   $app().innerHTML = `
     <div class="shell">
       <header class="topbar">
+        <button type="button" class="k-icon-btn menu-toggle" id="tb-menu" aria-label="Open navigation" aria-expanded="${String(state.sidebarOpen)}">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
         <div class="brand">
           <span class="brand-mark">${LOGO_SVG}</span>
           <span class="brand-name">Fluid</span>
@@ -1155,7 +1172,8 @@ function render() {
           <button class="btn btn-xs" id="tb-logout">Sign out</button>
         </div>
       </header>
-      <aside class="sidebar">
+      <div class="sidebar-backdrop" id="sidebar-backdrop" data-open="${String(state.sidebarOpen)}"></div>
+      <aside class="sidebar" id="sidebar" data-open="${String(state.sidebarOpen)}" aria-label="Navigation">
         <div>${navHtml}</div>
       </aside>
       <main class="main">
@@ -1168,13 +1186,30 @@ function render() {
   bindEvents();
 }
 
+function setSidebar(open) {
+  state.sidebarOpen = open;
+  const sidebar = document.getElementById("sidebar");
+  const backdrop = document.getElementById("sidebar-backdrop");
+  const menu = document.getElementById("tb-menu");
+  if (sidebar) sidebar.dataset.open = String(open);
+  if (backdrop) backdrop.dataset.open = String(open);
+  if (menu) menu.setAttribute("aria-expanded", String(open));
+}
+
 function bindEvents() {
   document.querySelectorAll("[data-nav]").forEach((el) => {
     el.onclick = () => {
       state.view = el.getAttribute("data-nav");
+      setSidebar(false);
       refreshData();
     };
   });
+  document.getElementById("tb-menu")?.addEventListener("click", () => setSidebar(!state.sidebarOpen));
+  document.getElementById("sidebar-backdrop")?.addEventListener("click", () => setSidebar(false));
+  if (!bindEvents.escapeBound) {
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") setSidebar(false); });
+    bindEvents.escapeBound = true;
+  }
   document.querySelectorAll("[data-job]").forEach((el) => {
     el.onclick = (e) => {
       e.preventDefault();
@@ -1327,6 +1362,13 @@ function bindEvents() {
     const res = await apiFetch("/api/settings", { method: "PUT", body: patch });
     if (res.ok) {
       state.settings = res.data;
+      try {
+        if (state.settings.theme === "light" || state.settings.theme === "dark") {
+          localStorage.setItem(THEME_KEY, state.settings.theme);
+        } else {
+          localStorage.removeItem(THEME_KEY);
+        }
+      } catch (_) {}
       applyAppearance();
       startRefresh();
       toast("Settings saved");
