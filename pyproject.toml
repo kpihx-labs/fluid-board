@@ -12,3 +12,12 @@ authors = [{ name = "KpihX", email = "user@example.com" }]
 
 [project.scripts]
 fluid-board = "fluid_board.server:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3,<10",
+    "pytest-timeout>=2.3,<3",
+]

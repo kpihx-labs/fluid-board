@@ -39,6 +39,57 @@ const state = {
   error: "",
 };
 
+const DEMO_MODE = window.location.pathname.startsWith("/demo");
+const DEMO_BANNER_TEXT = "Demo Mode (Read-only) - Sign in for live actions";
+
+// Read-only controls permitted in the public preview; every other interactive
+// action element redirects to /login (see installDemoInterceptor).
+const DEMO_READONLY_SELECTOR = [
+  "[data-nav]", "[data-job]", "[data-clog]", "#tb-menu", "#sidebar-backdrop",
+  "#tb-theme", "#tb-refresh", "#tb-infra", "#cfg-select", "#tb-signin",
+  "#modal-x", "#modal-bg", "#demo-banner a",
+].join(",");
+
+let demoRedirecting = false;
+
+function redirectToLogin() {
+  if (!DEMO_MODE || demoRedirecting) return;
+  demoRedirecting = true;
+  window.location.assign("/login");
+}
+
+function guardDemoAction() {
+  if (!DEMO_MODE) return false;
+  redirectToLogin();
+  return true;
+}
+
+// Map all SPA data fetches onto the unauthenticated, GET-only /api/demo/* namespace.
+function apiPath(path) {
+  if (!DEMO_MODE || path.startsWith("/api/auth/")) return path;
+  if (path.startsWith("/api/v1")) return "/api/demo" + path.slice("/api/v1".length);
+  if (path.startsWith("/api/settings") || path.startsWith("/api/audit")) {
+    return "/api/demo" + path.slice("/api".length);
+  }
+  return path.startsWith("/api/") ? "/api/demo/" + path.slice("/api/".length) : path;
+}
+
+function installDemoInterceptor() {
+  if (!DEMO_MODE) return;
+  document.addEventListener("click", (e) => {
+    const el = e.target instanceof Element
+      ? e.target.closest("button, a[href], input[type='submit'], [role='button']")
+      : null;
+    if (!el) return;
+    if (el.matches(DEMO_READONLY_SELECTOR) || el.closest("#demo-banner")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    redirectToLogin();
+  }, true);
+}
+
+installDemoInterceptor();
+
 const $app = () => document.getElementById("app");
 const $modal = () => document.getElementById("modal-root");
 const $toast = () => document.getElementById("toast-root");
@@ -89,7 +140,7 @@ const NOTIFY_EMOJI = {
 // Mirror the notifier.sh / Telegram feed in the UI. Success events are already
 // throttled server-side; here we additionally dedupe by id and cap bursts.
 async function pollNotifyFeed() {
-  if (!state.settings.notifications_enabled || !state.auth?.authenticated) return;
+  if (DEMO_MODE || !state.settings.notifications_enabled || !state.auth?.authenticated) return;
   const r = await apiFetch("/api/v1/notify/feed?limit=10");
   if (!r.ok) return;
   const events = r.data.events || [];
@@ -165,6 +216,11 @@ function infraQuery() {
 }
 
 async function apiFetch(path, opts = {}) {
+  if (DEMO_MODE && opts.method && opts.method !== "GET") {
+    guardDemoAction();
+    throw new Error("Sign in for live actions");
+  }
+  const url = apiPath(path);
   const headers = { ...(opts.headers || {}) };
   if (opts.body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -172,7 +228,7 @@ async function apiFetch(path, opts = {}) {
   if (opts.method && opts.method !== "GET" && state.auth?.csrf) {
     headers["X-CSRF-Token"] = state.auth.csrf;
   }
-  const resp = await fetch(path, {
+  const resp = await fetch(url, {
     ...opts,
     headers,
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
@@ -182,7 +238,7 @@ async function apiFetch(path, opts = {}) {
   try {
     data = await resp.json();
   } catch (_) {}
-  if (resp.status === 401 && !path.startsWith("/api/auth/")) {
+  if (resp.status === 401 && !DEMO_MODE && !path.startsWith("/api/auth/")) {
     state.auth = null;
     stopRefresh();
     render();
@@ -196,6 +252,7 @@ function isAdmin() {
 }
 
 async function runOp(name, params = {}, { infra = state.targetInfra, openJob = true } = {}) {
+  if (guardDemoAction()) return null;
   if (!isAdmin()) {
     toast("Admin role required for mutating operations", "warn");
     return null;
@@ -224,6 +281,7 @@ async function runOp(name, params = {}, { infra = state.targetInfra, openJob = t
 }
 
 async function containerAction(name, action) {
+  if (guardDemoAction()) return null;
   if (!isAdmin()) return toast("Admin role required", "warn");
   const res = await apiFetch(`/api/v1/containers/${encodeURIComponent(name)}/${action}${infraQuery()}`, {
     method: "POST",
@@ -256,6 +314,16 @@ function selectJob(jobId) {
   state.activeJobId = jobId;
   state.activeJobLogs = [];
   render();
+
+  if (DEMO_MODE) {
+    apiFetch(`/api/demo/jobs/${encodeURIComponent(jobId)}`).then((res) => {
+      if (res.ok && Array.isArray(res.data.logs)) {
+        state.activeJobLogs = res.data.logs;
+        render();
+      }
+    }).catch(() => {});
+    return;
+  }
 
   const es = new EventSource(`/api/v1/jobs/${encodeURIComponent(jobId)}/stream${infraQuery()}`);
   state.activeSSE = es;
@@ -327,6 +395,7 @@ function closeModal() {
 }
 
 function openMoveWizard(stack) {
+  if (guardDemoAction()) return;
   const carriers = stack.carriers || [];
   const options = carriers
     .map((c) => `<option value="${esc(c)}" ${c !== stack.holder ? "selected" : ""}>${esc(c)}${c === stack.holder ? " (current holder)" : ""}</option>`)
@@ -385,6 +454,7 @@ function openMoveWizard(stack) {
 }
 
 function confirmAction(title, msg, dangerWord, onConfirm) {
+  if (guardDemoAction()) return;
   openModal({
     title,
     bodyHtml: `
@@ -1109,6 +1179,7 @@ function render() {
     return;
   }
   document.body.classList.remove("k-login-active");
+  document.body.classList.toggle("demo-mode", DEMO_MODE);
 
   const navItems = [
     { id: "overview", label: "Overview", section: "Fleet" },
@@ -1148,6 +1219,12 @@ function render() {
   ].join("");
 
   $app().innerHTML = `
+    ${DEMO_MODE ? `
+      <div class="demo-banner" id="demo-banner" role="status">
+        <span>${esc(DEMO_BANNER_TEXT)}</span>
+        <a href="/login" class="demo-banner-link">Sign in →</a>
+      </div>
+    ` : ""}
     <div class="shell">
       <header class="topbar">
         <button type="button" class="k-icon-btn menu-toggle" id="tb-menu" aria-label="Open navigation" aria-expanded="${String(state.sidebarOpen)}">
@@ -1156,7 +1233,7 @@ function render() {
         <div class="brand">
           <span class="brand-mark">${LOGO_SVG}</span>
           <span class="brand-name">Fluid</span>
-          ${state.auth.mock ? `<span class="brand-tag">MOCK</span>` : ""}
+          ${DEMO_MODE ? `<span class="brand-tag">DEMO</span>` : state.auth.mock ? `<span class="brand-tag">MOCK</span>` : ""}
         </div>
         <div class="topbar-controls">
           <span class="mono muted" style="font-size:11px;">Target:</span>
@@ -1169,7 +1246,9 @@ function render() {
         <div class="topbar-right">
           ${themeToggleHtml("tb-theme")}
           <span class="mono muted" style="font-size:11.5px;">${esc(state.auth.user)} <span class="faint">[${esc(state.auth.role)}]</span></span>
-          <button class="btn btn-xs" id="tb-logout">Sign out</button>
+          ${DEMO_MODE
+            ? `<button class="btn btn-xs" id="tb-signin">Sign in</button>`
+            : `<button class="btn btn-xs" id="tb-logout">Sign out</button>`}
         </div>
       </header>
       <div class="sidebar-backdrop" id="sidebar-backdrop" data-open="${String(state.sidebarOpen)}"></div>
@@ -1235,6 +1314,9 @@ function bindEvents() {
       await apiFetch("/api/settings", { method: "PUT", body: { theme: next } });
     }
   };
+
+  const tbSignIn = document.getElementById("tb-signin");
+  if (tbSignIn) tbSignIn.onclick = () => window.location.assign("/login");
 
   const tbLogout = document.getElementById("tb-logout");
   if (tbLogout) tbLogout.onclick = async () => {
@@ -1396,6 +1478,15 @@ async function bootAuthenticated() {
 
 async function boot() {
   applyAppearance();
+  if (DEMO_MODE) {
+    state.auth = { authenticated: true, user: "demo", role: "viewer", csrf: "", mock: true, demo: true };
+    document.body.classList.add("demo-mode");
+    const setR = await apiFetch("/api/settings");
+    if (setR.ok) state.settings = setR.data;
+    applyAppearance();
+    await refreshData();
+    return;
+  }
   const me = await apiFetch("/api/auth/me");
   if (me.ok && me.data.authenticated) {
     state.auth = me.data;

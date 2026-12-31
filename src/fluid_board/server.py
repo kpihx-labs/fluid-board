@@ -2,7 +2,7 @@
 
 Serves:
 - Static UI from www/ (SPA routes + /login)
-- /health (unauthenticated)
+- /health and /demo + /api/demo/* (unauthenticated read-only preview)
 - /api/auth/{login,logout,me}
 - /api/settings (GET/PUT)
 - /api/audit (GET)
@@ -30,7 +30,7 @@ from typing import Any
 from fluid_board import __version__
 from fluid_board.auth import COOKIE_NAME, AuthManager
 from fluid_board.mock_api import MockFluidBackend
-from fluid_board.store import BoardStore
+from fluid_board.store import DEFAULT_SETTINGS, BoardStore
 
 MAX_BODY = 1_000_000
 
@@ -67,6 +67,9 @@ class BoardApp:
         self.fluid_token = fluid_token
         self.mock_mode = mock_mode
         self.mock = MockFluidBackend() if mock_mode else None
+        # Always available, isolated read-only snapshot for the public /demo preview.
+        # Never receives writes, never touches the audit store or live daemon.
+        self.demo_mock = MockFluidBackend()
 
     def _open_upstream(
         self,
@@ -167,6 +170,27 @@ def make_handler(app: BoardApp) -> type[BaseHTTPRequestHandler]:
                     self._send_json(403, {"error": "invalid CSRF token"})
                     return None
             return sess
+
+        @staticmethod
+        def _is_demo_path(path: str) -> bool:
+            return path == "/api/demo" or path.startswith("/api/demo/")
+
+        def _reject_demo_write(self) -> None:
+            self._send_json(405, {"error": "demo mode is read-only"}, extra_headers={"Allow": "GET"})
+
+        def _send_demo(self, sub: str) -> None:
+            # Public, unauthenticated, GET-only preview backed by a static mock snapshot.
+            if sub in ("", "/"):
+                self._send_json(200, {"demo": True, "read_only": True})
+                return
+            if sub == "/settings":
+                self._send_json(200, dict(DEFAULT_SETTINGS))
+                return
+            if sub == "/audit":
+                self._send_json(200, {"entries": []})
+                return
+            code, payload = app.demo_mock.handle_get(sub)
+            self._send_json(code, payload)
 
         def _serve_static(self, rel_path: str) -> None:
             clean = rel_path.lstrip("/") or "index.html"
@@ -276,6 +300,14 @@ def make_handler(app: BoardApp) -> type[BaseHTTPRequestHandler]:
 
         def do_GET(self) -> None:
             path = urllib.parse.urlparse(self.path).path
+            if self._is_demo_path(path):
+                self._send_demo(path[len("/api/demo") :])
+                return
+
+            if path == "/demo" or path.startswith("/demo/"):
+                self._serve_static("index.html")
+                return
+
             if path == "/health":
                 self._send_json(
                     200,
@@ -331,6 +363,9 @@ def make_handler(app: BoardApp) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:
             path = urllib.parse.urlparse(self.path).path
+            if self._is_demo_path(path):
+                self._reject_demo_write()
+                return
             try:
                 body = self._read_json()
             except (json.JSONDecodeError, ValueError) as exc:
@@ -419,6 +454,9 @@ def make_handler(app: BoardApp) -> type[BaseHTTPRequestHandler]:
 
         def do_PUT(self) -> None:
             path = urllib.parse.urlparse(self.path).path
+            if self._is_demo_path(path):
+                self._reject_demo_write()
+                return
             try:
                 body = self._read_json()
             except (json.JSONDecodeError, ValueError) as exc:
@@ -443,6 +481,15 @@ def make_handler(app: BoardApp) -> type[BaseHTTPRequestHandler]:
                 return
 
             self._send_json(404, {"error": "not found"})
+
+        def do_DELETE(self) -> None:
+            path = urllib.parse.urlparse(self.path).path
+            if self._is_demo_path(path):
+                self._reject_demo_write()
+                return
+            self._send_json(404, {"error": "not found"})
+
+        do_PATCH = do_DELETE
 
     return Handler
 
