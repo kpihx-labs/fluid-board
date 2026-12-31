@@ -147,6 +147,21 @@ class TestFluidBoardBFF(unittest.TestCase):
         )
         self.assertEqual(code, 403)
 
+    def test_canonical_pi_ui_login_contract(self):
+        root = Path(__file__).resolve().parents[1] / "www"
+        idx = (root / "index.html").read_text(encoding="utf-8")
+        assert 'href="/login.css"' in idx
+        js = (root / "app.js").read_text(encoding="utf-8")
+        assert 'class="k-login-theme-btn"' in js
+        assert '<footer class="k-login-footer">KπX</footer>' in js
+        assert '<label for="l-user">Username</label>' in js
+        assert '<label for="l-pass">Password</label>' in js
+        assert 'id="l-user" name="username" value="admin"' in js
+        assert "Admin username" not in js and "Admin password" not in js
+        css = (root / "login.css").read_text(encoding="utf-8")
+        assert ".k-login-theme-btn" in css and "top: 18px" in css and "right: 18px" in css
+        assert ".k-login-footer" in css and "text-align: center" in css
+
 
 if __name__ == "__main__":
     unittest.main()

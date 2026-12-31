@@ -126,6 +126,10 @@ function themeToggleHtml(id) {
   return `<button type="button" id="${id}" class="k-icon-btn" aria-label="${label}" title="${label}">${next === "light" ? ICON_SUN : ICON_MOON}</button>`;
 }
 
+// Canonical pi-ui login theme toggle (sun in Obsidienne, moon in Brume).
+const LOGIN_SUN = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>`;
+const LOGIN_MOON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z"/></svg>`;
+
 function cycleTheme() {
   const next = resolveTheme(state.settings.theme) === "dark" ? "light" : "dark";
   state.settings.theme = next;
@@ -138,6 +142,8 @@ function applyAppearance() {
   document.documentElement.setAttribute("data-theme", theme);
   try { localStorage.setItem("fluid-theme", theme); } catch (_) {}
   document.body.classList.toggle("density-normal", state.settings.density === "normal");
+  const loginBtn = document.getElementById("login-theme");
+  if (loginBtn) loginBtn.innerHTML = theme === "dark" ? LOGIN_SUN : LOGIN_MOON;
 }
 
 function infraQuery() {
@@ -466,45 +472,42 @@ function stopRefresh() {
 /* ---------- Views ---------- */
 
 function renderLogin() {
+  document.body.classList.add("k-login-active");
+  const loginIcon = resolveTheme(state.settings.theme) === "dark" ? LOGIN_SUN : LOGIN_MOON;
   $app().innerHTML = `
-    <div class="login-wrap">
-      <form class="login-panel" id="login-form">
-        <div class="login-head">
-          <div class="login-mark">${LOGO_SVG}</div>
-          <div>
-            <div class="login-title">Fluid</div>
-          </div>
-        </div>
-        <div id="login-err"></div>
-        <div class="field">
+    <button type="button" class="k-login-theme-btn" id="login-theme" aria-label="Switch theme" title="Obsidienne / Brume">${loginIcon}</button>
+    <main class="k-login-card">
+      <div class="k-login-head">
+        <h1 class="k-login-title">Fluid</h1>
+      </div>
+      <p class="k-login-sub">P2P Control Plane</p>
+      <div id="login-err" class="k-login-error" role="alert"></div>
+      <form id="login-form" method="post" action="/api/auth/login">
+        <div class="k-login-field">
           <label for="l-user">Username</label>
-          <input type="text" id="l-user" value="admin" autocomplete="username" required />
+          <input type="text" id="l-user" name="username" value="admin" autocomplete="username" required />
         </div>
-        <div class="field">
+        <div class="k-login-field">
           <label for="l-pass">Password</label>
-          <input type="password" id="l-pass" autocomplete="current-password" required autofocus />
+          <input type="password" id="l-pass" name="password" autocomplete="current-password" autofocus required />
         </div>
-        <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;padding:8px;">
-          Sign in →
-        </button>
-        <div class="login-foot">
-          <span>π</span>
-          ${themeToggleHtml("login-theme")}
-        </div>
+        <button type="submit" class="k-login-submit">Sign in</button>
       </form>
-    </div>
+    </main>
+    <footer class="k-login-footer">KπX</footer>
   `;
-  document.getElementById("login-theme").onclick = () => {
-    cycleTheme();
-    renderLogin();
-  };
+  document.getElementById("login-theme").onclick = () => { cycleTheme(); };
   document.getElementById("login-form").onsubmit = async (e) => {
     e.preventDefault();
+    const err = document.getElementById("login-err");
+    err.className = "k-login-error";
+    err.textContent = "";
     const username = document.getElementById("l-user").value.trim();
     const password = document.getElementById("l-pass").value;
     const res = await apiFetch("/api/auth/login", { method: "POST", body: { username, password } });
     if (!res.ok) {
-      document.getElementById("login-err").innerHTML = `<div class="alert alert-err">${esc(res.data.error || "Authentication failed")}</div>`;
+      err.className = "k-login-error show";
+      err.textContent = res.data.error || "Authentication failed";
       return;
     }
     state.auth = res.data;
@@ -1091,6 +1094,7 @@ function render() {
     renderLogin();
     return;
   }
+  document.body.classList.remove("k-login-active");
 
   const navItems = [
     { id: "overview", label: "Overview", section: "Fleet" },
