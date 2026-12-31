@@ -42,13 +42,9 @@ const state = {
 const DEMO_MODE = window.location.pathname.startsWith("/demo");
 const DEMO_BANNER_TEXT = "Demo Mode (Read-only) - Sign in for live actions";
 
-// Read-only controls permitted in the public preview; every other interactive
-// action element redirects to /login (see installDemoInterceptor).
-const DEMO_READONLY_SELECTOR = [
-  "[data-nav]", "[data-job]", "[data-clog]", "#tb-menu", "#sidebar-backdrop",
-  "#tb-theme", "#tb-refresh", "#tb-infra", "#cfg-select", "#tb-signin",
-  "#modal-x", "#modal-bg", "#demo-banner a",
-].join(",");
+// Strict static preview: ONLY the theme toggle (#tb-theme) stays local;
+// EVERY other click on any button, link, tab, log, select, or control redirects to /login.
+const DEMO_ALLOW_SELECTOR = "#tb-theme";
 
 let demoRedirecting = false;
 
@@ -76,16 +72,19 @@ function apiPath(path) {
 
 function installDemoInterceptor() {
   if (!DEMO_MODE) return;
-  document.addEventListener("click", (e) => {
+  const handler = (e) => {
     const el = e.target instanceof Element
-      ? e.target.closest("button, a[href], input[type='submit'], [role='button']")
+      ? e.target.closest("button, a, input, select, textarea, label, [role='button'], [data-nav], [data-job], [data-clog], [data-op], [data-action]")
       : null;
     if (!el) return;
-    if (el.matches(DEMO_READONLY_SELECTOR) || el.closest("#demo-banner")) return;
+    if (el.matches(DEMO_ALLOW_SELECTOR) || el.closest(DEMO_ALLOW_SELECTOR)) return;
     e.preventDefault();
     e.stopPropagation();
+    e.stopImmediatePropagation();
     redirectToLogin();
-  }, true);
+  };
+  document.addEventListener("click", handler, true);
+  document.addEventListener("change", handler, true);
 }
 
 installDemoInterceptor();
