@@ -3,7 +3,7 @@ name: fluid-board
 services:
   fluid-board:
     image: ${CI_REGISTRY_IMAGE:-fluid-board}/board:latest
-    pull_policy: always
+    pull_policy: missing
     build:
       context: .
       dockerfile: Dockerfile
